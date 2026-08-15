@@ -1,0 +1,215 @@
+@import "@fontsource-variable/outfit";
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle: var(--subtle);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --font-sans: "Outfit Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/*
+ * Black, white, and the greys between them. No hue anywhere.
+ *
+ * With no colour to lean on, hierarchy is carried entirely by weight, size and
+ * spacing — which is the harder discipline but the one that ages well. The sole
+ * exception is destructive red, kept because a delete that looks like every
+ * other button is a hazard rather than a style choice.
+ */
+:root {
+  --radius: 0.6rem;
+
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.185 0 0);
+  --surface: oklch(0.975 0 0);
+  --elevated: oklch(1 0 0);
+
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+
+  --primary: oklch(0.185 0 0);
+  --primary-foreground: oklch(1 0 0);
+
+  --secondary: oklch(0.965 0 0);
+  --secondary-foreground: oklch(0.25 0 0);
+
+  --muted: oklch(0.965 0 0);
+  --muted-foreground: oklch(0.53 0 0);
+  --subtle: oklch(0.66 0 0);
+
+  --accent: oklch(0.955 0 0);
+  --accent-foreground: oklch(0.22 0 0);
+
+  --destructive: oklch(0.5 0.17 26);
+  --destructive-foreground: oklch(0.99 0 0);
+
+  --border: oklch(0.92 0 0);
+  --border-strong: oklch(0.86 0 0);
+  --input: oklch(0.9 0 0);
+  --ring: oklch(0.55 0 0);
+
+  --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.04), 0 4px 16px oklch(0 0 0 / 0.05);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.97 0 0);
+  --surface: oklch(0.175 0 0);
+  --elevated: oklch(0.205 0 0);
+
+  --card: oklch(0.195 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: var(--foreground);
+
+  --primary: oklch(0.97 0 0);
+  --primary-foreground: oklch(0.175 0 0);
+
+  --secondary: oklch(0.25 0 0);
+  --secondary-foreground: oklch(0.96 0 0);
+
+  --muted: oklch(0.24 0 0);
+  --muted-foreground: oklch(0.69 0 0);
+  --subtle: oklch(0.56 0 0);
+
+  --accent: oklch(0.27 0 0);
+  --accent-foreground: oklch(0.97 0 0);
+
+  --destructive: oklch(0.66 0.15 26);
+  --destructive-foreground: oklch(0.17 0 0);
+
+  --border: oklch(1 0 0 / 9%);
+  --border-strong: oklch(1 0 0 / 16%);
+  --input: oklch(1 0 0 / 13%);
+  --ring: oklch(0.7 0 0);
+
+  --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.3), 0 6px 20px oklch(0 0 0 / 0.28);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    letter-spacing: -0.006em;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Chrome is chrome: only mail content should look selectable. */
+  body {
+    user-select: none;
+    cursor: default;
+  }
+  .selectable {
+    user-select: text;
+    cursor: auto;
+  }
+
+  :focus-visible {
+    @apply outline-ring/60 rounded-sm outline-2 outline-offset-2;
+  }
+
+  /* Thin, self-effacing scrollbars. The stock macOS overlay bar is fine until
+     it sits on a tinted sidebar, where it reads as a scar. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-clip: content-box;
+    border: 3px solid transparent;
+    border-radius: 8px;
+    background-color: var(--border-strong);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--subtle);
+  }
+}
+
+@layer utilities {
+  /* Tauri needs an explicit drag region once the OS title bar is hidden. */
+  .drag {
+    -webkit-app-region: drag;
+  }
+  .no-drag {
+    -webkit-app-region: no-drag;
+  }
+
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Section captions: small, tracked, quiet. */
+  .caption {
+    @apply text-subtle text-[10.5px] font-semibold tracking-[0.09em] uppercase;
+  }
+
+  .shadow-soft {
+    box-shadow: var(--shadow-soft);
+  }
+
+  /* A hairline that fades at both ends, so panel edges don't terminate in a
+     hard tick against the window frame. */
+  .rule-fade {
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      var(--border) 12%,
+      var(--border) 88%,
+      transparent
+    );
+  }
+}
+
+@keyframes row-out {
+  to {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+.row-out {
+  animation: row-out 0.22s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}

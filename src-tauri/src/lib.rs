@@ -1,0 +1,67 @@
+pub mod auth;
+pub mod commands;
+pub mod config;
+pub mod db;
+pub mod gmail;
+pub mod model;
+pub mod sync;
+pub mod trust;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "who_dis_lib=info".into()),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            // The database lives in the OS app-data directory rather than
+            // beside the binary, so it survives updates and stays inside the
+            // user's own profile.
+            let dir = app.path().app_data_dir()?;
+            let db = db::Db::open(&dir.join("who-dis.sqlite"))?;
+            let auth = auth::AuthClient::new()?;
+            app.manage(commands::AppState::new(db, auth));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::connect_account,
+            commands::disconnect_account,
+            commands::list_accounts,
+            commands::switch_account,
+            commands::current_account,
+            commands::sync_now,
+            commands::list_messages,
+            commands::counts,
+            commands::list_gatekeeper_senders,
+            commands::get_message_body,
+            commands::list_blocked,
+            commands::list_allowed,
+            commands::list_inbox_senders,
+            commands::list_messages_from,
+            commands::unblock,
+            commands::preview_block,
+            commands::clear_rule,
+            commands::allow_sender,
+            commands::block_sender,
+            commands::allow_domain,
+            commands::block_domain,
+            commands::archive_message,
+            commands::trash_message,
+            commands::mark_spam,
+            commands::set_read,
+            commands::set_starred,
+            commands::reply,
+            commands::clean_spam,
+            commands::get_gatekeeper_mode,
+            commands::set_gatekeeper_mode,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
