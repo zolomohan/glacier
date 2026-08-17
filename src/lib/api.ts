@@ -207,6 +207,10 @@ export const api = {
   /** Back to undecided — undoes an Allow or a Block. */
   clearRule: (email: string, wholeDomain = false) =>
     invoke<void>("clear_rule", { email, wholeDomain }),
+  /** Drops the rule *and* puts the mail it moved back where it was. Returns how
+      many messages were restored. */
+  undoDecision: (email: string, wholeDomain = false) =>
+    invoke<number>("undo_decision", { email, wholeDomain }),
 
   archiveMessage: (messageId: string) => invoke<void>("archive_message", { messageId }),
   trashMessage: (messageId: string) => invoke<void>("trash_message", { messageId }),

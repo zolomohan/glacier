@@ -16,7 +16,9 @@ export function GatekeeperDetail({
 
   async function act(action: DecisionAction) {
     setBusy(true);
-    await applyDecision(sender, action, onDecided);
+    // The queue is where blocking means "get rid of them", delivered mail
+    // included — so it sweeps rather than stopping to ask.
+    await applyDecision(sender, action, onDecided, "always");
     setBusy(false);
   }
 

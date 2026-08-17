@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { confirm } from "@/components/ConfirmDialog";
 import { toast } from "sonner";
 
 export type DecisionAction = "allow" | "block" | "allowDomain" | "blockDomain";
@@ -8,6 +9,18 @@ export interface DecisionTarget {
   sender_name?: string | null;
   domain: string;
 }
+
+/**
+ * Whether a block should also pull the sender's already-delivered mail out of
+ * the inbox.
+ *
+ * `always` is for the queue, where blocking is the whole point of the screen and
+ * a half-block — future mail gated, delivered mail left sitting there — is never
+ * what the user meant. `ask` is for acting on a sender from elsewhere, where a
+ * block can reach mail the user has been reading for months and emptying that
+ * silently would be a shock. Undo restores either one.
+ */
+export type SweepPolicy = "always" | "ask";
 
 /**
  * Applies a gatekeeper decision, with the confirmation and the undo.
@@ -20,22 +33,31 @@ export async function applyDecision(
   target: DecisionTarget,
   action: DecisionAction,
   onDone: () => void,
+  sweepPolicy: SweepPolicy = "ask",
 ): Promise<boolean> {
   const wholeDomain = action.endsWith("Domain");
+  const blocking = action === "block" || action === "blockDomain";
 
   try {
-    // Blocking can reach into mail already delivered, so confirm that part
-    // rather than silently emptying a chunk of the inbox.
     let sweep = false;
-    if (action === "block" || action === "blockDomain") {
+    if (blocking && sweepPolicy === "always") {
+      sweep = true;
+    } else if (blocking) {
+      // Blocking can reach into mail already delivered, so confirm that part
+      // rather than silently emptying a chunk of the inbox.
       const preview = await api.previewBlock(target.sender_email, wholeDomain);
       if (preview.in_inbox > 0) {
-        sweep = window.confirm(
-          `Blocking also affects ${preview.in_inbox} message${
+        sweep = await confirm({
+          title: `Also remove ${preview.in_inbox.toLocaleString()} message${
             preview.in_inbox === 1 ? "" : "s"
-          } already in your inbox.\n\n` +
-            `OK — remove those too.\nCancel — leave them, block future mail only.`,
-        );
+          } already in your inbox?`,
+          description:
+            "Blocking always stops future mail. These were delivered before " +
+            "the block, so they stay unless you say otherwise.",
+          confirmLabel: "Remove them",
+          cancelLabel: "Leave them",
+          destructive: true,
+        });
       }
     }
 
@@ -59,7 +81,24 @@ export async function applyDecision(
       action: {
         label: "Undo",
         onClick: async () => {
-          await api.clearRule(target.sender_email, wholeDomain);
+          // Not `clearRule`: an unswept block only had to drop the rule to be
+          // undone, but a sweep moved delivered mail out of the inbox, and
+          // leaving that behind would make Undo a half-measure.
+          try {
+            const restored = await api.undoDecision(
+              target.sender_email,
+              wholeDomain,
+            );
+            toast(`Undid · ${who}`, {
+              description: restored
+                ? `${restored.toLocaleString()} message${
+                    restored === 1 ? "" : "s"
+                  } back where they were`
+                : "Rule removed",
+            });
+          } catch (e) {
+            toast.error(String(e));
+          }
           onDone();
         },
       },

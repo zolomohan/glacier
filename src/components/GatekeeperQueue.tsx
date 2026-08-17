@@ -51,14 +51,21 @@ export function GatekeeperQueue({
 
   async function act(sender: SenderSummary, action: Action) {
     setBusy(sender.sender_email);
-    const ok = await applyDecision(sender, action, () => {
-      setDismissed((d) => {
-        const next = new Set(d);
-        next.delete(sender.sender_email);
-        return next;
-      });
-      onDecided();
-    });
+    const ok = await applyDecision(
+      sender,
+      action,
+      () => {
+        setDismissed((d) => {
+          const next = new Set(d);
+          next.delete(sender.sender_email);
+          return next;
+        });
+        onDecided();
+      },
+      // Blocking from the queue takes their delivered mail with it. Undo puts
+      // every message back where it was, which is what buys the lack of a prompt.
+      "always",
+    );
     if (ok) setDismissed((d) => new Set(d).add(sender.sender_email));
     setBusy(null);
   }

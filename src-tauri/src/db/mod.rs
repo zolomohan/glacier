@@ -48,6 +48,16 @@ impl MessageSummary {
     }
 }
 
+/// What is actually waiting on a decision: gated mail whose sender the user has
+/// not ruled on yet.
+///
+/// Shared by the queue and by the sidebar count deliberately. They used to carry
+/// separate predicates and drifted: the count kept including mail from senders
+/// already blocked, so the badge read 69 over an empty queue.
+const AWAITING_DECISION: &str = "m.placement IN ('gatekeeper', 'blocked')
+     AND m.label_ids NOT LIKE '%\"TRASH\"%'
+     AND s.status = 'unknown'";
+
 /// The columns `map_message_row` expects, in order.
 const MESSAGE_COLUMNS: &str = "m.gmail_message_id, m.gmail_thread_id, s.display_name, \
      s.email, s.domain, s.status, m.subject, m.snippet, m.received_at, \
@@ -679,6 +689,92 @@ impl Db {
         Ok(())
     }
 
+    /// Re-files a message as part of a user decision, remembering where it came
+    /// from so the decision can be undone.
+    ///
+    /// A block moves mail out of the queue *and* out of the inbox in one go, so
+    /// "put it back" has two different answers and undo has to know which is
+    /// which. The previous placement is only overwritten when the message
+    /// actually moves: re-blocking someone already blocked must not overwrite
+    /// the inbox they were originally swept from.
+    pub fn move_by_decision(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+        placement: Placement,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages
+                SET previous_placement = CASE WHEN placement <> ?3
+                                              THEN placement
+                                              ELSE previous_placement END,
+                    placement = ?3,
+                    updated_at = ?4
+              WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, placement.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The messages a decision moved, paired with where they were before it.
+    ///
+    /// Messages that never moved carry no previous placement and are left out,
+    /// which is what makes undo a no-op rather than a guess for mail the app
+    /// has not touched.
+    pub fn moved_by_decision(
+        &self,
+        account_id: i64,
+        address: &Address,
+        whole_domain: bool,
+    ) -> Result<Vec<(String, Placement)>> {
+        let sql = format!(
+            "SELECT m.gmail_message_id, m.previous_placement
+               FROM messages m JOIN senders s ON s.id = m.sender_id
+              WHERE m.account_id = ?1 AND {}
+                AND m.previous_placement IS NOT NULL
+                AND m.previous_placement <> m.placement",
+            if whole_domain {
+                "(s.domain = ?2 OR s.domain LIKE '%.' || ?2)"
+            } else {
+                "s.canonical = ?2"
+            }
+        );
+        let target = if whole_domain {
+            address.domain.clone()
+        } else {
+            address.canonical.clone()
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![account_id, target], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, previous) = row?;
+            if let Some(placement) = Placement::parse(&previous) {
+                out.push((id, placement));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Puts a message back where it was and forgets the decision that moved it,
+    /// so a second undo can't move it again.
+    pub fn restore_placement(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+        placement: Placement,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages
+                SET placement = ?3, previous_placement = NULL, updated_at = ?4
+              WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, placement.as_str(), now_ms()],
+        )?;
+        Ok(())
+    }
+
     pub fn touch_thread(
         &self,
         account_id: i64,
@@ -755,10 +851,7 @@ impl Db {
                 "m.placement = 'inbox' AND m.label_ids LIKE '%\"INBOX\"%'
                  AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'"
             }
-            View::Gatekeeper => {
-                "m.placement IN ('gatekeeper', 'blocked')
-                 AND m.label_ids NOT LIKE '%\"TRASH\"%'"
-            }
+            View::Gatekeeper => AWAITING_DECISION,
             View::Sent => "m.label_ids LIKE '%\"SENT\"%'",
             View::Drafts => "m.label_ids LIKE '%\"DRAFT\"%'",
             View::Spam => "m.label_ids LIKE '%\"SPAM\"%'",
@@ -815,13 +908,7 @@ impl Db {
         account_id: i64,
         limit: i64,
     ) -> Result<Vec<SenderSummary>> {
-        self.senders_grouped(
-            account_id,
-            "m.placement IN ('gatekeeper', 'blocked')
-             AND m.label_ids NOT LIKE '%\"TRASH\"%'
-             AND s.status = 'unknown'",
-            limit,
-        )
+        self.senders_grouped(account_id, AWAITING_DECISION, limit)
     }
 
     /// Senders currently reaching the inbox on inferred trust alone.
@@ -1106,6 +1193,15 @@ fn migrate(conn: &Connection) -> Result<()> {
             conn.execute("UPDATE accounts SET gatekeeper_mode = ?1", params![mode])?;
         }
         conn.execute("DELETE FROM settings WHERE key = 'gatekeeper_mode'", [])?;
+    }
+    if !column_exists(conn, "messages", "previous_placement")? {
+        // Left NULL for existing mail: nothing recorded where it sat before, so
+        // undo has nothing to restore it to and says so rather than guessing.
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN previous_placement TEXT
+                 CHECK (previous_placement IN ('inbox', 'gatekeeper', 'blocked'))",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -1502,6 +1598,114 @@ mod tests {
             db.sender_status(account, &a.canonical).unwrap(),
             SenderStatus::Blocked
         );
+    }
+
+    /// The sidebar badge and the queue have to answer the same question. They
+    /// once didn't: mail from senders the user had already blocked kept counting
+    /// towards the badge, which read 69 over an empty queue.
+    #[test]
+    fn the_gatekeeper_count_only_counts_what_the_queue_shows() {
+        let (db, account) = db();
+
+        // A stranger knocking...
+        record(&db, account, "new@example.com", "t1", 500, Placement::Gatekeeper);
+        // ...and mail from someone already blocked, which is decided, not waiting.
+        record(&db, account, "spam@bad.example", "t2", 600, Placement::Blocked);
+        record(&db, account, "spam@bad.example", "t3", 700, Placement::Blocked);
+        db.set_sender_status(account, &addr("spam@bad.example"), SenderStatus::Blocked)
+            .unwrap();
+
+        let queue = db.list_gatekeeper_senders(account, 500).unwrap();
+        assert_eq!(queue.len(), 1, "only the undecided sender is still waiting");
+
+        let waiting: i64 = queue.iter().map(|s| s.message_count).sum();
+        assert_eq!(waiting, 1);
+        assert_eq!(db.view_count(account, View::Gatekeeper).unwrap(), waiting);
+    }
+
+    /// The other direction: a domain block leaves each sender's own status
+    /// `unknown`, so their mail is still awaiting a decision on them personally
+    /// and has to keep counting.
+    #[test]
+    fn mail_blocked_by_a_domain_rule_still_counts() {
+        let (db, account) = db();
+        record(&db, account, "sales@ads.example", "t1", 500, Placement::Blocked);
+
+        let queue = db.list_gatekeeper_senders(account, 500).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(db.view_count(account, View::Gatekeeper).unwrap(), 1);
+    }
+
+    fn placement_of(db: &Db, gmail_message_id: &str) -> Placement {
+        db.conn
+            .query_row(
+                "SELECT placement FROM messages WHERE gmail_message_id = ?1",
+                params![gmail_message_id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            .as_str()
+            .pipe(Placement::parse)
+            .unwrap()
+    }
+
+    /// Blocking from the queue sweeps gated mail and delivered mail in one
+    /// action, so undo has two destinations to honour, not one.
+    #[test]
+    fn undo_puts_each_message_back_where_it_came_from() {
+        let (db, account) = db();
+        let a = addr("news@example.com");
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+        record(&db, account, &a.email, "t2", 600, Placement::Gatekeeper);
+        let delivered = format!("msg-{}-500", a.email);
+        let gated = format!("msg-{}-600", a.email);
+
+        // The block: both end up blocked.
+        for id in [&delivered, &gated] {
+            db.move_by_decision(account, id, Placement::Blocked).unwrap();
+        }
+        assert_eq!(placement_of(&db, &delivered), Placement::Blocked);
+        assert_eq!(placement_of(&db, &gated), Placement::Blocked);
+
+        let moved = db.moved_by_decision(account, &a, false).unwrap();
+        assert_eq!(moved.len(), 2);
+        for (id, previous) in &moved {
+            db.restore_placement(account, id, *previous).unwrap();
+        }
+
+        // Each goes home, rather than both landing in whichever pile is easier.
+        assert_eq!(placement_of(&db, &delivered), Placement::Inbox);
+        assert_eq!(placement_of(&db, &gated), Placement::Gatekeeper);
+
+        // And undo is spent: pressing it twice must not move anything again.
+        assert!(db.moved_by_decision(account, &a, false).unwrap().is_empty());
+    }
+
+    /// Blocking someone already blocked must not rewrite history — the inbox is
+    /// still where their mail has to go back to.
+    #[test]
+    fn re_deciding_keeps_the_placement_the_first_decision_moved_from() {
+        let (db, account) = db();
+        let a = addr("news@example.com");
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+        let id = format!("msg-{}-500", a.email);
+
+        db.move_by_decision(account, &id, Placement::Blocked).unwrap();
+        db.move_by_decision(account, &id, Placement::Blocked).unwrap();
+
+        let moved = db.moved_by_decision(account, &a, false).unwrap();
+        assert_eq!(moved, vec![(id, Placement::Inbox)]);
+    }
+
+    /// Mail the app has never moved has nowhere to be put back to, so undo
+    /// leaves it alone instead of inventing a placement for it.
+    #[test]
+    fn undo_ignores_mail_no_decision_ever_moved() {
+        let (db, account) = db();
+        let a = addr("news@example.com");
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+
+        assert!(db.moved_by_decision(account, &a, false).unwrap().is_empty());
     }
 
     #[test]

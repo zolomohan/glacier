@@ -48,6 +48,7 @@ pub fn run() {
             commands::unblock,
             commands::preview_block,
             commands::clear_rule,
+            commands::undo_decision,
             commands::allow_sender,
             commands::block_sender,
             commands::allow_domain,

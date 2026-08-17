@@ -666,6 +666,92 @@ pub async fn clear_rule(
     result.or_else(fail)
 }
 
+/// Undoes the decision just made: drops the rule *and* puts the mail back.
+///
+/// `clear_rule` deliberately leaves mail where it is — a rule and the filing it
+/// produced are separate things, and months later the user means only the rule.
+/// The Undo on a decision toast means the opposite: nothing should have
+/// happened. Blocking from the queue moves gated mail and inbox mail in the same
+/// sweep, so each message goes back to its own previous placement rather than
+/// all of them landing in one pile.
+#[tauri::command]
+pub async fn undo_decision(
+    state: tauri::State<'_, AppState>,
+    email: String,
+    whole_domain: bool,
+) -> CmdResult<usize> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let Some(address) = Address::parse(&email) else {
+        return Err(format!("{email} isn't an address we can make a rule for"));
+    };
+
+    let moved = {
+        let db = state.db.lock().unwrap();
+        let id = session.account_id;
+        let cleared = if whole_domain {
+            db.clear_domain_rule(id, &address.domain)
+        } else {
+            db.clear_sender_rule(id, &address)
+        };
+        if let Err(e) = cleared {
+            return fail(e);
+        }
+        match db.moved_by_decision(id, &address, whole_domain) {
+            Ok(rows) => rows,
+            Err(e) => return fail(e),
+        }
+    };
+
+    if moved.is_empty() {
+        return Ok(0);
+    }
+
+    // Split by where each message is going, so Gmail is told once per direction
+    // rather than once per message.
+    let (to_inbox, to_queue): (Vec<_>, Vec<_>) = moved
+        .iter()
+        .partition(|(_, placement)| *placement == Placement::Inbox);
+    let ids = |rows: &[&(String, Placement)]| -> Vec<String> {
+        rows.iter().map(|(id, _)| id.clone()).collect()
+    };
+
+    let gatekeeper_label = match session.gmail.ensure_gatekeeper_label().await {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+
+    if !to_inbox.is_empty() {
+        let result = session
+            .gmail
+            .batch_modify(&ids(&to_inbox), &[label::INBOX], &[&gatekeeper_label])
+            .await;
+        if let Err(e) = result {
+            return fail(e);
+        }
+    }
+    if !to_queue.is_empty() {
+        let result = session
+            .gmail
+            .batch_modify(&ids(&to_queue), &[&gatekeeper_label], &[label::INBOX])
+            .await;
+        if let Err(e) = result {
+            return fail(e);
+        }
+    }
+
+    {
+        let db = state.db.lock().unwrap();
+        for (id, placement) in &moved {
+            let _ = db.restore_placement(session.account_id, id, *placement);
+        }
+    }
+
+    Ok(moved.len())
+}
+
 #[derive(Clone, Copy)]
 enum Decision {
     AllowSender,
@@ -750,7 +836,7 @@ async fn decide(
             Placement::Blocked
         };
         for id in &affected {
-            let _ = db.set_message_placement(session.account_id, id, placement);
+            let _ = db.move_by_decision(session.account_id, id, placement);
         }
         let _ = db.record_decision(
             session.account_id,

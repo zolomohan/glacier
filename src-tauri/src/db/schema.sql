@@ -117,6 +117,12 @@ CREATE TABLE IF NOT EXISTS messages (
     is_starred        INTEGER NOT NULL DEFAULT 0,
     placement         TEXT    NOT NULL DEFAULT 'inbox'
                       CHECK (placement IN ('inbox', 'gatekeeper', 'blocked')),
+    -- Where this message sat before the user's most recent decision moved it.
+    -- Undo needs it: blocking a sender sweeps mail out of the inbox and out of
+    -- the queue at once, and putting it all back in one place would be wrong.
+    -- NULL means the message has never been moved by a decision.
+    previous_placement TEXT
+                      CHECK (previous_placement IN ('inbox', 'gatekeeper', 'blocked')),
     -- Serialised Reason, so the UI can explain the placement offline.
     reason            TEXT,
     created_at        INTEGER NOT NULL,
