@@ -1,0 +1,12 @@
+# Every dev launch goes through a script that code-signs the binary first.
+#
+# Without a stable signature macOS treats each rebuild as a different app, and
+# the keychain grant for the Gmail refresh token is void again — the password
+# prompt on every launch. See scripts/sign-and-run.sh.
+#
+# `tauri dev` shells out to `cargo run`, so this covers it too.
+[target.aarch64-apple-darwin]
+runner = "./scripts/sign-and-run.sh"
+
+[target.x86_64-apple-darwin]
+runner = "./scripts/sign-and-run.sh"
