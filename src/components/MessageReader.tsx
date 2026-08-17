@@ -118,7 +118,7 @@ function Action({
         <button
           onClick={onClick}
           className={cn(
-            "no-drag text-muted-foreground hover:bg-secondary hover:text-foreground grid size-8 place-items-center rounded-lg transition-colors",
+            "text-muted-foreground hover:bg-secondary hover:text-foreground grid size-8 place-items-center rounded-lg transition-colors",
             destructive && "hover:text-destructive hover:bg-destructive/8",
             className,
           )}

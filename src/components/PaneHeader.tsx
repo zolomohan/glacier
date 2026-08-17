@@ -25,7 +25,7 @@ export function PaneHeader({
 }) {
   return (
     <>
-      <div data-tauri-drag-region className="drag h-[38px] shrink-0" />
+      <div data-tauri-drag-region className="h-[38px] shrink-0" />
       <div className="flex shrink-0 items-center gap-3 px-4 pb-2">
         <h1 className="shrink-0 text-xl leading-tight font-bold tracking-[-0.02em]">
           {title}
@@ -39,7 +39,7 @@ export function PaneHeader({
           </p>
         )}
         {actions && (
-          <div className={cn("no-drag shrink-0", !subtitle && "ml-auto")}>
+          <div className={cn("shrink-0", !subtitle && "ml-auto")}>
             {actions}
           </div>
         )}

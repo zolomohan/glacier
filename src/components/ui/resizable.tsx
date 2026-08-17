@@ -48,4 +48,13 @@ function ResizableHandle({
   );
 }
 
-export { ResizableHandle, ResizablePanel, ResizablePanelGroup };
+/** Re-exported so panel layout persistence is imported from the same place as
+    the components it configures. */
+const useDefaultLayout = ResizablePrimitive.useDefaultLayout;
+
+export {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  useDefaultLayout,
+};

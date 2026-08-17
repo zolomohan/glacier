@@ -1,6 +1,8 @@
 import { Check, ChevronsUpDown, LogOut, Plus } from "lucide-react";
 import { AccountInfo } from "@/lib/api";
 import { SenderAvatar } from "@/components/SenderAvatar";
+import { confirm } from "@/components/ConfirmDialog";
+import { toast } from "sonner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -90,16 +92,21 @@ export function AccountSwitcher({
         </DropdownMenuItem>
         <DropdownMenuItem
           variant="destructive"
-          onClick={() => {
+          onClick={async () => {
             // Disconnecting drops the cached mail for that account as well as
             // its credential, so it is worth one deliberate confirmation.
-            if (
-              window.confirm(
-                `Disconnect ${active.email}?\n\n` +
-                  `Its access is revoked at Google and everything cached locally for it is deleted. Your mail in Gmail is untouched.`,
-              )
-            ) {
-              onDisconnect(active.email);
+            try {
+              const ok = await confirm({
+                title: `Disconnect ${active.email}?`,
+                description:
+                  "Its access is revoked at Google and everything cached " +
+                  "locally for it is deleted. Your mail in Gmail is untouched.",
+                confirmLabel: "Disconnect",
+                destructive: true,
+              });
+              if (ok) onDisconnect(active.email);
+            } catch (e) {
+              toast.error(String(e));
             }
           }}
         >

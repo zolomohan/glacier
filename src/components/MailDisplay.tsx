@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
+import { confirm } from "@/components/ConfirmDialog";
 import { cn } from "@/lib/utils";
 
 /** The right column: toolbar, header, body, reply box. */
@@ -84,9 +85,9 @@ export function MailDisplay({
     <div className="flex h-full flex-col">
       <div
         data-tauri-drag-region
-        className="drag flex h-[52px] shrink-0 items-center px-2"
+        className="flex h-[52px] shrink-0 items-center px-2"
       >
-        <div className="no-drag flex items-center gap-2">
+        <div className="flex items-center gap-2">
           <ToolbarButton
             icon={Archive}
             label="Archive"
@@ -121,23 +122,32 @@ export function MailDisplay({
             disabled={!message}
             onClick={async () => {
               if (!message) return;
-              const preview = await api.previewBlock(
-                message.sender_email,
-                false,
-              );
-              let sweep = false;
-              if (preview.in_inbox > 0) {
-                sweep = window.confirm(
-                  `Blocking also affects ${preview.in_inbox} message${
-                    preview.in_inbox === 1 ? "" : "s"
-                  } already in your inbox.\n\n` +
-                    `OK — remove those too.\nCancel — leave them, block future mail only.`,
+              try {
+                const preview = await api.previewBlock(
+                  message.sender_email,
+                  false,
                 );
+                let sweep = false;
+                if (preview.in_inbox > 0) {
+                  sweep = await confirm({
+                    title: `Also remove ${preview.in_inbox.toLocaleString()} message${
+                      preview.in_inbox === 1 ? "" : "s"
+                    } already in your inbox?`,
+                    description:
+                      "Blocking always stops future mail. These were delivered " +
+                      "before the block, so they stay unless you say otherwise.",
+                    confirmLabel: "Remove them",
+                    cancelLabel: "Leave them",
+                    destructive: true,
+                  });
+                }
+                await run(
+                  api.blockSender(message.sender_email, sweep),
+                  `Blocked ${message.sender_email}`,
+                );
+              } catch (e) {
+                toast.error(String(e));
               }
-              await run(
-                api.blockSender(message.sender_email, sweep),
-                `Blocked ${message.sender_email}`,
-              );
             }}
           />
           <ToolbarButton
@@ -156,7 +166,7 @@ export function MailDisplay({
           />
         </div>
 
-        <div className="no-drag ml-auto">
+        <div className="ml-auto">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" disabled={!message}>

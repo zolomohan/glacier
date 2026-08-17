@@ -39,23 +39,29 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toaster } from "@/components/ui/sonner";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
+  useDefaultLayout,
 } from "@/components/ui/resizable";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
-const SIDEBAR_WIDTH_KEY = "who-dis.sidebar-width";
+const LAYOUT_KEY = "who-dis.layout";
+const COLLAPSED_KEY = "who-dis.sidebar-collapsed";
 const SIDEBAR_DEFAULT = 232;
+const SIDEBAR_MIN = 56;
+const SIDEBAR_MAX = 340;
+/** Narrower than this and the sidebar shows icons only. */
+const COLLAPSE_AT = 110;
 
-/** Panel sizes are in pixels here, and the sidebar is the one the user is
-    likely to tune. Read once at module load so the first paint is already the
-    remembered width rather than snapping after mount. */
-function rememberedSidebarWidth(): number {
-  const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
-  return Number.isFinite(raw) && raw >= 56 && raw <= 340 ? raw : SIDEBAR_DEFAULT;
+/** Whether the sidebar was left collapsed, read at module load so the first
+    paint is already the remembered shape rather than snapping after mount.
+    The widths themselves are restored by `useDefaultLayout`. */
+function rememberedCollapsed(): boolean {
+  return localStorage.getItem(COLLAPSED_KEY) === "true";
 }
 
 /** Blocked is a screen of this app, not a Gmail folder. */
@@ -112,8 +118,15 @@ export default function App() {
   // mailbox that isn't syncing at all.
   const [syncingAccounts, setSyncingAccounts] = useState<string[]>([]);
   const [connecting, setConnecting] = useState(false);
-  const [sidebarWidth] = useState(rememberedSidebarWidth);
-  const [collapsed, setCollapsed] = useState(rememberedSidebarWidth() < 110);
+  const [collapsed, setCollapsed] = useState(rememberedCollapsed);
+  // Restores every panel's width, not just the sidebar's, and ignores layout
+  // changes the user didn't cause — window resizes, and the near-zero widths
+  // the group reports while the window is being torn down.
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: LAYOUT_KEY,
+    storage: localStorage,
+    onlySaveAfterUserInteractions: true,
+  });
   const [mode, setMode] = useState<GatekeeperMode>("balanced");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [search, setSearch] = useState("");
@@ -141,7 +154,9 @@ export default function App() {
         );
       } else if (isRules) {
         const rows =
-          view === "allowed" ? await api.listAllowed() : await api.listBlocked();
+          view === "allowed"
+            ? await api.listAllowed()
+            : await api.listBlocked();
         setRules(rows);
         if (view === "allowed") {
           const inbox = await api.listInboxSenders();
@@ -367,7 +382,7 @@ export default function App() {
       <>
         <div
           data-tauri-drag-region
-          className="drag flex h-full flex-col items-center justify-center gap-6 px-8 text-center"
+          className="flex h-full flex-col items-center justify-center gap-6 px-8 text-center"
         >
           <div className="bg-primary/8 ring-primary/10 grid size-14 place-items-center rounded-2xl ring-1">
             <ShieldQuestion className="text-primary size-6" strokeWidth={2} />
@@ -385,13 +400,14 @@ export default function App() {
           <button
             onClick={connect}
             disabled={connecting}
-            className="no-drag bg-primary text-primary-foreground shadow-soft inline-flex h-9 items-center gap-2 rounded-lg px-5 text-[13.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="bg-primary text-primary-foreground shadow-soft inline-flex h-9 items-center gap-2 rounded-lg px-5 text-[13.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             {connecting && <Loader2 className="size-4 animate-spin" />}
             Connect Gmail
           </button>
         </div>
         <Toaster position="bottom-center" />
+        <ConfirmDialog />
       </>
     );
   }
@@ -401,15 +417,24 @@ export default function App() {
       <ResizablePanelGroup
         orientation="horizontal"
         className="h-full items-stretch"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
       >
         <ResizablePanel
-          defaultSize={sidebarWidth}
-          minSize={56}
-          maxSize={340}
+          id="sidebar"
+          defaultSize={SIDEBAR_DEFAULT}
+          minSize={SIDEBAR_MIN}
+          maxSize={SIDEBAR_MAX}
           onResize={(size) => {
             const px = Math.round(size.inPixels);
-            setCollapsed(px < 110);
-            localStorage.setItem(SIDEBAR_WIDTH_KEY, String(px));
+            // Only a real drag lands within the panel's own bounds. Sizes
+            // outside them come from the group reporting a transient layout —
+            // mount, window resize, teardown — and must not be mistaken for the
+            // user choosing to collapse the sidebar.
+            if (px < SIDEBAR_MIN || px > SIDEBAR_MAX) return;
+            const next = px < COLLAPSE_AT;
+            setCollapsed(next);
+            localStorage.setItem(COLLAPSED_KEY, String(next));
           }}
           className={cn(
             "flex h-full flex-col",
@@ -417,7 +442,7 @@ export default function App() {
           )}
         >
           {/* Clears the overlaid traffic lights, since the OS title bar is hidden. */}
-          <div data-tauri-drag-region className="drag h-[38px] shrink-0" />
+          <div data-tauri-drag-region className="h-[38px] shrink-0" />
 
           <div
             className={cn(
@@ -457,30 +482,26 @@ export default function App() {
 
           {/* Pinned to the bottom: sync is a background chore, not a
               destination, so it shouldn't sit among the places you navigate to.
-              The progress line goes above the button so the button doesn't
-              jump when a sync starts. */}
+              The bar takes the button's place while a sync runs, and both are
+              the same height so nothing below shifts. */}
           <div className="mt-auto shrink-0 p-2">
-            {!collapsed && progress && (
-              <p className="text-muted-foreground tnum truncate px-1 pb-1 text-[11px]">
-                {describe(progress)}
-              </p>
+            {syncing ? (
+              <SyncBar progress={progress} collapsed={collapsed} />
+            ) : (
+              <button
+                onClick={sync}
+                className="text-muted-foreground hover:text-foreground hover:bg-accent flex h-8 w-full items-center justify-center gap-2 rounded-md text-xs font-medium transition-colors"
+              >
+                <RefreshCw className="size-3.5" />
+                {!collapsed && "Sync"}
+              </button>
             )}
-            <button
-              onClick={sync}
-              disabled={syncing}
-              className="text-muted-foreground hover:text-foreground hover:bg-accent flex h-8 w-full items-center justify-center gap-2 rounded-md text-xs font-medium transition-colors disabled:opacity-60"
-            >
-              <RefreshCw
-                className={cn("size-3.5", syncing && "animate-spin")}
-              />
-              {!collapsed && (syncing ? "Syncing…" : "Sync")}
-            </button>
           </div>
         </ResizablePanel>
 
         <ResizableHandle withHandle />
 
-        <ResizablePanel defaultSize="32" minSize="24">
+        <ResizablePanel id="list" defaultSize="32" minSize="24">
           {view === "gatekeeper" ? (
             <GatekeeperQueue
               senders={senders}
@@ -567,7 +588,7 @@ export default function App() {
 
         <ResizableHandle withHandle />
 
-        <ResizablePanel defaultSize="48" minSize="30">
+        <ResizablePanel id="detail" defaultSize="48" minSize="30">
           {isRules ? (
             ruleSel ? (
               view === "allowed" ? (
@@ -599,6 +620,7 @@ export default function App() {
         </ResizablePanel>
       </ResizablePanelGroup>
       <Toaster position="bottom-center" />
+      <ConfirmDialog />
     </>
   );
 }
@@ -606,7 +628,7 @@ export default function App() {
 function Placeholder({ text }: { text: string }) {
   return (
     <div className="flex h-full flex-col">
-      <div data-tauri-drag-region className="drag h-[52px] shrink-0" />
+      <div data-tauri-drag-region className="h-[52px] shrink-0" />
       <div className="text-muted-foreground flex flex-1 items-center justify-center p-8 text-center text-sm">
         {text}
       </div>
@@ -614,17 +636,68 @@ function Placeholder({ text }: { text: string }) {
   );
 }
 
-function describe(p: SyncProgress): string {
+/**
+ * How far along the sync is, or null when the stage can't say.
+ *
+ * Listing and filing report a running count with no total to divide by, so
+ * there is no honest fraction to draw and the bar sweeps instead.
+ */
+function fractionDone(p: SyncProgress): number | null {
+  switch (p.stage) {
+    case "fetching":
+    case "classifying":
+      return p.total > 0 ? Math.min(1, p.done / p.total) : null;
+    default:
+      return null;
+  }
+}
+
+/** The counter beside the title — `n/n` where a total is known, else a tally. */
+function countLabel(p: SyncProgress): string | null {
   switch (p.stage) {
     case "listing":
-      return `Listing ${p.found.toLocaleString()}`;
+      return p.found.toLocaleString();
     case "fetching":
-      return `Reading ${p.done.toLocaleString()} / ${p.total.toLocaleString()}`;
     case "classifying":
-      return `Sorting ${p.done.toLocaleString()} / ${p.total.toLocaleString()}`;
+      return `${p.done.toLocaleString()}/${p.total.toLocaleString()}`;
     case "applying":
-      return `Filing ${p.count.toLocaleString()}`;
+      return p.count.toLocaleString();
     case "done":
-      return "Done";
+      return null;
   }
+}
+
+/** Replaces the Sync button while a sync runs. */
+function SyncBar({
+  progress,
+  collapsed,
+}: {
+  progress: SyncProgress | null;
+  collapsed: boolean;
+}) {
+  // A sync is under way before its first progress event lands, so an absent
+  // `progress` still means syncing — just nothing to count yet.
+  const done = progress && fractionDone(progress);
+  const count = progress && countLabel(progress);
+
+  return (
+    <div className="flex h-8 flex-col justify-center gap-1.5 px-1">
+      {!collapsed && (
+        <p className="text-muted-foreground truncate text-[11px] leading-none">
+          Syncing
+          {count && <span className="tnum"> · {count}</span>}
+        </p>
+      )}
+      <div className="bg-secondary h-1 w-full overflow-hidden rounded-full">
+        {done == null ? (
+          <div className="bg-primary animate-sync-sweep h-full w-1/3 rounded-full" />
+        ) : (
+          <div
+            className="bg-primary h-full rounded-full transition-[width] duration-300 ease-out"
+            style={{ width: `${Math.round(done * 100)}%` }}
+          />
+        )}
+      </div>
+    </div>
+  );
 }

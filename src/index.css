@@ -170,14 +170,6 @@
 }
 
 @layer utilities {
-  /* Tauri needs an explicit drag region once the OS title bar is hidden. */
-  .drag {
-    -webkit-app-region: drag;
-  }
-  .no-drag {
-    -webkit-app-region: no-drag;
-  }
-
   .tnum {
     font-variant-numeric: tabular-nums;
   }
@@ -212,4 +204,18 @@
 }
 .row-out {
   animation: row-out 0.22s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+/* The sync bar when the stage reports a count but no total: a sweep says
+   "working" without implying a position the app doesn't know. */
+@keyframes sync-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+.animate-sync-sweep {
+  animation: sync-sweep 1.4s ease-in-out infinite;
 }

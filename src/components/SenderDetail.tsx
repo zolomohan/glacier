@@ -66,11 +66,11 @@ export function SenderDetail({
       <div className="flex h-full flex-col">
         <div
           data-tauri-drag-region
-          className="drag flex h-11 shrink-0 items-center px-3"
+          className="flex h-11 shrink-0 items-center px-3"
         >
           <button
             onClick={() => setOpen(null)}
-            className="no-drag text-muted-foreground hover:bg-secondary hover:text-foreground -ml-1 flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] font-medium transition-colors"
+            className="text-muted-foreground hover:bg-secondary hover:text-foreground -ml-1 flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] font-medium transition-colors"
           >
             <ChevronLeft className="size-4" />
             Back
@@ -94,7 +94,7 @@ export function SenderDetail({
 
   return (
     <div className="flex h-full flex-col">
-      <div data-tauri-drag-region className="drag h-[38px] shrink-0" />
+      <div data-tauri-drag-region className="h-[38px] shrink-0" />
 
       <header className="shrink-0 px-6 pb-5">
         <div className="flex items-start gap-3.5">
