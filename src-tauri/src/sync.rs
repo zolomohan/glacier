@@ -39,9 +39,37 @@ pub struct SyncReport {
     pub inbox_classified: usize,
     pub gated: usize,
     pub blocked: usize,
+    /// Let through, but filed into a folder by a sender rule rather than
+    /// delivered to the inbox.
+    pub filed: usize,
+    /// Blocked and sent straight to Trash by a block-and-delete rule.
+    pub binned: usize,
+    /// The user's own Gmail labels, adopted as folders.
+    pub folders: usize,
     pub trusted_senders: usize,
     /// Set when nothing was written to Gmail.
     pub dry_run: bool,
+}
+
+/// What one classification pass decided, and what Gmail still has to be told.
+struct Classification {
+    /// Messages to pull out of the inbox and label as held.
+    gated: Vec<String>,
+    /// Messages a sender rule files into a folder instead of the inbox.
+    routed: Vec<RoutedBatch>,
+    /// Messages a block-and-delete rule sends straight to Trash.
+    binned: Vec<String>,
+    queued: usize,
+    blocked: usize,
+    filed: usize,
+}
+
+/// Messages heading for the same folder under the same read rule, so they can
+/// be relabelled in one call.
+struct RoutedBatch {
+    gmail_label_id: String,
+    mark_read: bool,
+    ids: Vec<String>,
 }
 
 pub struct SyncEngine {
@@ -99,6 +127,10 @@ impl SyncEngine {
             ..Default::default()
         };
 
+        // Folders first, so the mail classified below can already be counted
+        // against the labels this mailbox arrived with.
+        report.folders = self.import_labels().await?;
+
         // Take the history cursor *before* reading messages. Anything arriving
         // during the sync then shows up in the first incremental pass rather
         // than falling into the gap between the two.
@@ -147,22 +179,37 @@ impl SyncEngine {
         //    later ones follow the decision it produced.
         inbox.sort_by_key(|m| m.received_at());
         let total_inbox = inbox.len();
-        let (gated_ids, counts) = self.classify(&inbox, |done| {
+        let classified = self.classify(&inbox, |done| {
             progress(Progress::Classifying {
                 done,
                 total: total_inbox,
             })
         })?;
         report.inbox_classified = total_inbox;
-        report.gated = counts.0;
-        report.blocked = counts.1;
+        report.gated = classified.queued;
+        report.blocked = classified.blocked;
+        report.filed = classified.filed;
 
-        // 4. Push the gate into Gmail, so the inbox is calm on every device.
-        if !gated_ids.is_empty() {
+        // 4. Push the gate into Gmail, so the inbox is calm on every device,
+        //    and file what a folder rule claimed.
+        if !classified.gated.is_empty() {
             progress(Progress::Applying {
-                count: gated_ids.len(),
+                count: classified.gated.len(),
             });
-            self.apply_gate(&gated_ids).await?;
+            self.apply_gate(&classified.gated).await?;
+        }
+        if !classified.routed.is_empty() {
+            progress(Progress::Applying {
+                count: classified.filed,
+            });
+            self.apply_routes(&classified.routed).await?;
+        }
+        if !classified.binned.is_empty() {
+            progress(Progress::Applying {
+                count: classified.binned.len(),
+            });
+            report.binned = classified.binned.len();
+            self.apply_bin(&classified.binned).await?;
         }
 
         {
@@ -194,6 +241,10 @@ impl SyncEngine {
             Some(id) => id,
             None => return Ok(None),
         };
+
+        // One extra request per sync, and it is how a label made on the phone
+        // this morning turns up here this afternoon.
+        let folders = self.import_labels().await?;
 
         let mut new_ids = Vec::new();
         let mut page_token = None;
@@ -242,6 +293,7 @@ impl SyncEngine {
         let mut report = SyncReport {
             dry_run: self.dry_run,
             messages_seen: new_ids.len(),
+            folders,
             ..Default::default()
         };
 
@@ -264,12 +316,20 @@ impl SyncEngine {
 
             arrivals.sort_by_key(|m| m.received_at());
             report.inbox_classified = arrivals.len();
-            let (gated_ids, counts) = self.classify(&arrivals, |_| {})?;
-            report.gated = counts.0;
-            report.blocked = counts.1;
+            let classified = self.classify(&arrivals, |_| {})?;
+            report.gated = classified.queued;
+            report.blocked = classified.blocked;
+            report.filed = classified.filed;
 
-            if !gated_ids.is_empty() {
-                self.apply_gate(&gated_ids).await?;
+            if !classified.gated.is_empty() {
+                self.apply_gate(&classified.gated).await?;
+            }
+            if !classified.routed.is_empty() {
+                self.apply_routes(&classified.routed).await?;
+            }
+            if !classified.binned.is_empty() {
+                report.binned = classified.binned.len();
+                self.apply_bin(&classified.binned).await?;
             }
         }
 
@@ -384,17 +444,22 @@ impl SyncEngine {
         Ok(())
     }
 
-    /// Runs the gatekeeper over messages, returning the ids to gate in Gmail
-    /// and a `(gated, blocked)` tally.
+    /// Runs the gatekeeper over messages, returning what Gmail still has to be
+    /// told and a tally of where everything went.
     fn classify(
         &self,
         messages: &[Message],
         progress: impl Fn(usize),
-    ) -> Result<(Vec<String>, (usize, usize))> {
+    ) -> Result<Classification> {
         let mode = self.mode();
         let db = self.db.lock().unwrap();
         let mut gated = Vec::new();
         let mut blocked = 0usize;
+        // Keyed by the folder's Gmail label and whether that rule marks mail
+        // read, so each distinct treatment is one batchModify rather than one
+        // per message.
+        let mut routed: Vec<RoutedBatch> = Vec::new();
+        let mut binned: Vec<String> = Vec::new();
 
         for (i, m) in messages.iter().enumerate() {
             let Some(from) = m.from_address() else {
@@ -429,11 +494,42 @@ impl SyncEngine {
                 Placement::Gatekeeper => gated.push(m.id.clone()),
                 Placement::Blocked => {
                     blocked += 1;
-                    gated.push(m.id.clone());
+                    // A block that says "and delete" bins it instead of holding
+                    // it. Still counted as blocked, because that is what the
+                    // gatekeeper decided; the binning is what the rule does
+                    // about it.
+                    if db.should_auto_delete(self.account_id, &from)? {
+                        db.set_message_trashed(self.account_id, &m.id, true)?;
+                        binned.push(m.id.clone());
+                    } else {
+                        gated.push(m.id.clone());
+                    }
                 }
                 Placement::Inbox => {
                     // Keep the rest of the conversation with it (§11).
                     db.accept_thread(self.account_id, &m.thread_id)?;
+
+                    // The sender is through the gate; the rule now says where
+                    // they land. Checked on every let-through rather than only
+                    // on `Reason::SenderRule`, because "file their mail here"
+                    // should hold whatever let this particular message in.
+                    if let Some(route) = db.sender_route(self.account_id, &from.canonical)? {
+                        db.set_message_folder(self.account_id, &m.id, Some(route.folder_id))?;
+                        if route.mark_read {
+                            db.mark_message_read(self.account_id, &m.id)?;
+                        }
+                        match routed.iter_mut().find(|b| {
+                            b.gmail_label_id == route.gmail_label_id
+                                && b.mark_read == route.mark_read
+                        }) {
+                            Some(batch) => batch.ids.push(m.id.clone()),
+                            None => routed.push(RoutedBatch {
+                                gmail_label_id: route.gmail_label_id,
+                                mark_read: route.mark_read,
+                                ids: vec![m.id.clone()],
+                            }),
+                        }
+                    }
                 }
             }
 
@@ -441,8 +537,18 @@ impl SyncEngine {
                 progress(i);
             }
         }
-        let queued = gated.len() - blocked;
-        Ok((gated, (queued, blocked)))
+        // `blocked` counts every blocked message; only the ones still being held
+        // are in `gated`, so the queued figure is what's left after the binning.
+        let queued = gated.len().saturating_sub(blocked - binned.len());
+        let filed = routed.iter().map(|b| b.ids.len()).sum();
+        Ok(Classification {
+            gated,
+            routed,
+            binned,
+            queued,
+            blocked,
+            filed,
+        })
     }
 
     /// Applies the Gatekeeper label and pulls the message out of the inbox.
@@ -460,6 +566,75 @@ impl SyncEngine {
             .batch_modify(ids, &[&label_id], &[label::INBOX])
             .await
             .context("applying the Gatekeeper label in Gmail")
+    }
+
+    /// Adopts the user's own Gmail labels as folders.
+    ///
+    /// Most mailboxes arrive with years of labels already on them, and those
+    /// are folders in every sense this app means — the user made them to file
+    /// mail out of the way. Creating a parallel set here would have been a
+    /// second filing system next to the one they already keep.
+    ///
+    /// Additive only. A label deleted in Gmail leaves its folder behind rather
+    /// than silently dropping the sender rules pointing at it; removing a
+    /// folder is a decision, and there is a button for it.
+    async fn import_labels(&self) -> Result<usize> {
+        let labels = self
+            .gmail
+            .labels()
+            .await
+            .context("reading the labels on this mailbox")?;
+        let db = self.db.lock().unwrap();
+        let mut found = 0;
+        for label in labels.iter().filter(|l| l.is_user_folder()) {
+            db.upsert_folder(self.account_id, &label.name, &label.id)?;
+            found += 1;
+        }
+        Ok(found)
+    }
+
+    /// Moves mail from a block-and-delete sender to Trash in Gmail.
+    ///
+    /// Trash, never `batch_delete`: §5 says the first version doesn't destroy
+    /// mail without the user asking each time, and an automatic rule is the
+    /// opposite of asking. Gmail keeps it for 30 days, which is what makes
+    /// "auto-delete" a setting rather than a gamble.
+    async fn apply_bin(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if self.dry_run {
+            tracing::info!("dry run: would bin {} messages", ids.len());
+            return Ok(());
+        }
+        let label_id = self.gatekeeper_label().await?;
+        self.gmail
+            .batch_trash(ids, true, &[&label_id])
+            .await
+            .context("moving blocked mail to Trash in Gmail")
+    }
+
+    /// Files allowed-but-routed mail into its folder in Gmail.
+    ///
+    /// Done here rather than left to the local store so the filing holds on the
+    /// phone and in the web client too — the whole point of a folder rule is
+    /// that the mail is out of the inbox everywhere, not just in this window.
+    async fn apply_routes(&self, batches: &[RoutedBatch]) -> Result<()> {
+        for batch in batches {
+            if self.dry_run {
+                tracing::info!("dry run: would file {} messages", batch.ids.len());
+                continue;
+            }
+            let mut remove = vec![label::INBOX];
+            if batch.mark_read {
+                remove.push(label::UNREAD);
+            }
+            self.gmail
+                .batch_modify(&batch.ids, &[&batch.gmail_label_id], &remove)
+                .await
+                .context("filing mail into its folder in Gmail")?;
+        }
+        Ok(())
     }
 
     async fn gatekeeper_label(&self) -> Result<String> {

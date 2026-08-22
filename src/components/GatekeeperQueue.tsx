@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { Check, ChevronDown, Loader2, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import {
-  GatekeeperMode,
-  SenderSummary,
-  explainReason,
-  relativeTime,
-} from "@/lib/api";
-import { applyDecision } from "@/lib/decisions";
+  Check,
+  ChevronDown,
+  Globe,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from "lucide-react";
+import { GatekeeperMode, SenderSummary, relativeTime } from "@/lib/api";
+import { applyDecision, DecisionAction } from "@/lib/decisions";
 import { SenderAvatar } from "@/components/SenderAvatar";
+import { SenderListSkeleton } from "@/components/ListSkeleton";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,17 +21,23 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { PaneHeader } from "@/components/PaneHeader";
+import { SectionCaption } from "@/components/SectionCaption";
 import { cn } from "@/lib/utils";
-
-type Action = "allow" | "block" | "allowDomain" | "blockDomain";
 
 /**
  * The product's signature screen.
  *
  * One row per *sender*, not per message. A real mailbox produced 3,621 gated
  * messages from 383 senders — one bank alert address sent 571 of them — so a
- * per-message queue would be thousands of near-identical cards. Grouped, twenty
- * decisions clear half a queue that size.
+ * per-message queue would be thousands of near-identical cards.
+ *
+ * The rows carry a name and an address and nothing else. Judging a sender needs
+ * a look at what they actually sent, and that is the detail pane's job; putting
+ * four buttons and a preview on every row made a list of 340 strangers scroll
+ * like a wall and asked for the decision before showing the evidence. What is
+ * left is a directory: scan it, pick someone, decide there. The one verdict
+ * still on this side is the domain heading's, because it is about the group
+ * rather than any row in it.
  */
 export function GatekeeperQueue({
   senders,
@@ -37,7 +47,8 @@ export function GatekeeperQueue({
   onModeChange,
   onDecided,
 }: {
-  senders: SenderSummary[];
+  /** Null while the first fetch for this screen is in flight. */
+  senders: SenderSummary[] | null;
   selected: string | null;
   mode: GatekeeperMode;
   onSelect: (s: SenderSummary) => void;
@@ -49,15 +60,22 @@ export function GatekeeperQueue({
   // them on the spot makes the list jump under the cursor mid-triage.
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
 
-  async function act(sender: SenderSummary, action: Action) {
-    setBusy(sender.sender_email);
+  /**
+   * Rules on a whole domain from its heading.
+   *
+   * Every sender in the group goes at once, so the group empties rather than
+   * losing the one row the verdict happened to be issued through.
+   */
+  async function ruleOnDomain(group: SenderSummary[], action: DecisionAction) {
+    const emails = group.map((s) => s.sender_email);
+    setBusy(emails[0]);
     const ok = await applyDecision(
-      sender,
+      group[0],
       action,
       () => {
         setDismissed((d) => {
           const next = new Set(d);
-          next.delete(sender.sender_email);
+          emails.forEach((e) => next.delete(e));
           return next;
         });
         onDecided();
@@ -66,8 +84,20 @@ export function GatekeeperQueue({
       // every message back where it was, which is what buys the lack of a prompt.
       "always",
     );
-    if (ok) setDismissed((d) => new Set(d).add(sender.sender_email));
+    if (ok) setDismissed((d) => new Set([...d, ...emails]));
     setBusy(null);
+  }
+
+  if (senders === null) {
+    return (
+      <div className="flex h-full flex-col">
+        <PaneHeader
+          title="Gatekeeper"
+          actions={<ModePicker mode={mode} onChange={onModeChange} />}
+        />
+        <SenderListSkeleton />
+      </div>
+    );
   }
 
   const visible = senders.filter((s) => !dismissed.has(s.sender_email));
@@ -85,7 +115,7 @@ export function GatekeeperQueue({
             <ShieldCheck className="text-primary size-5" strokeWidth={2.2} />
           </div>
           <div className="space-y-1">
-            <h2 className="text-[15px] font-semibold tracking-tight">
+            <h2 className="text-[16.5px] font-semibold">
               {senders.length ? "Queue cleared" : "Nobody's knocking"}
             </h2>
             <p className="text-muted-foreground max-w-[26ch] text-[13px] leading-relaxed">
@@ -98,6 +128,33 @@ export function GatekeeperQueue({
   }
 
   const total = visible.reduce((n, s) => n + s.message_count, 0);
+
+  // Senders grouped under the domain they write from, busiest domain first.
+  // One brand routinely fields several addresses — three from a bank, six from
+  // Apple — and judging them side by side is a different job from meeting them
+  // one at a time, forty rows apart.
+  const byDomain = new Map<string, SenderSummary[]>();
+  for (const s of visible) {
+    const group = byDomain.get(s.domain);
+    if (group) group.push(s);
+    else byDomain.set(s.domain, [s]);
+  }
+  const domains = [...byDomain.entries()]
+    .map(([domain, group]) => ({
+      domain,
+      group,
+      messages: group.reduce((n, s) => n + s.message_count, 0),
+    }))
+    .sort((a, b) => b.messages - a.messages);
+
+  // Only domains that actually gather anyone get a heading. Most senders are
+  // the only person writing from their domain, and giving each of those a
+  // heading of its own produced three hundred headings over three hundred
+  // rows — twice the furniture and none of the grouping.
+  const gathered = domains.filter((d) => d.group.length > 1);
+  const alone = domains
+    .filter((d) => d.group.length === 1)
+    .map((d) => d.group[0]);
 
   return (
     <div className="flex h-full flex-col">
@@ -114,141 +171,183 @@ export function GatekeeperQueue({
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <ul className="pb-6">
-          {visible.map((s) => {
-            const isBusy = busy === s.sender_email;
-            // Only offer the domain sweep when it reaches further than this one
-            // sender, else it is the same action wearing a bigger hat.
-            const domainAddsMore = s.domain_message_count > s.message_count;
-
-            return (
-              <li
-                key={s.sender_email}
-                onClick={() => onSelect(s)}
-                className={cn(
-                  "group border-border/70 relative flex cursor-pointer gap-3.5 border-b px-6 py-4 transition-colors",
-                  selected === s.sender_email
-                    ? "bg-accent"
-                    : "hover:bg-surface/70",
-                  isBusy && "opacity-60",
-                )}
-              >
-                {selected === s.sender_email && (
-                  <span className="bg-primary absolute inset-y-2 left-0 w-[3px] rounded-r-full" />
-                )}
-                <SenderAvatar
-                  name={s.sender_name}
-                  email={s.sender_email}
-                  domain={s.domain}
-                  size="xl"
+        {gathered.map(({ domain, group, messages }) => (
+          <section key={domain}>
+            <SectionCaption
+              icon={Globe}
+              label={`@${domain}`}
+              className="bg-background/80 sticky top-0 z-10 backdrop-blur"
+              actions={
+                <span className="text-subtle flex items-center gap-2 text-[10.5px]">
+                  <span className="tnum">{messages.toLocaleString()}</span>
+                  <DomainMenu
+                    domain={domain}
+                    senders={group.length}
+                    messages={messages}
+                    busy={busy !== null}
+                    onAct={(action) => void ruleOnDomain(group, action)}
+                  />
+                </span>
+              }
+            />
+            <ul className="pb-2">
+              {group.map((s) => (
+                <SenderRow
+                  key={s.sender_email}
+                  sender={s}
+                  selected={selected === s.sender_email}
+                  busy={busy === s.sender_email}
+                  onSelect={onSelect}
                 />
+              ))}
+            </ul>
+          </section>
+        ))}
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-[14px] leading-tight font-semibold tracking-[-0.01em]">
-                        {s.sender_name ?? s.sender_email}
-                      </div>
-                      <div className="text-muted-foreground mt-0.5 truncate text-[12px]">
-                        {s.sender_email}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
-                      <span className="bg-secondary text-secondary-foreground tnum rounded-full px-2 py-0.5 text-[11px] font-semibold">
-                        {s.message_count.toLocaleString()}
-                      </span>
-                      <span className="text-subtle text-[11.5px] whitespace-nowrap">
-                        {relativeTime(s.latest_received_at)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {s.latest_subject && (
-                    <p
-                      className="mt-2 truncate text-[13px] leading-snug"
-                      title={s.latest_snippet ?? undefined}
-                    >
-                      {s.latest_subject}
-                    </p>
-                  )}
-                  {s.latest_snippet && (
-                    <p className="text-muted-foreground mt-0.5 truncate text-[12.5px]">
-                      {s.latest_snippet}
-                    </p>
-                  )}
-
-                  <p className="text-subtle mt-1.5 truncate text-[11.5px]">
-                    {explainReason(s.reason, s.sender_email)}
-                  </p>
-
-                  <div
-                    className="mt-3 flex flex-wrap items-center gap-1.5"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      disabled={isBusy}
-                      onClick={() => act(s, "allow")}
-                      className="bg-primary text-primary-foreground inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-[12.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-50"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <Check className="size-3.5" strokeWidth={2.6} />
-                      )}
-                      Allow
-                    </button>
-
-                    <button
-                      disabled={isBusy}
-                      onClick={() => act(s, "block")}
-                      className="text-muted-foreground hover:text-destructive hover:border-destructive/30 hover:bg-destructive/5 border-border-strong inline-flex h-7 items-center gap-1.5 rounded-md border px-3 text-[12.5px] font-medium transition-colors disabled:opacity-50"
-                    >
-                      <X className="size-3.5" strokeWidth={2.6} />
-                      Block
-                    </button>
-
-                    {domainAddsMore && (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            disabled={isBusy}
-                            className="text-subtle hover:text-foreground hover:bg-secondary inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[12.5px] font-medium transition-colors disabled:opacity-50"
-                          >
-                            @{s.domain}
-                            <ChevronDown className="size-3.5" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" className="w-64">
-                          <DropdownMenuLabel className="text-subtle text-[11px] font-normal">
-                            {s.domain_message_count.toLocaleString()} gated
-                            messages across this domain
-                          </DropdownMenuLabel>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={() => act(s, "allowDomain")}
-                          >
-                            <Check className="size-4" />
-                            Allow everyone at @{s.domain}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => act(s, "blockDomain")}
-                            variant="destructive"
-                          >
-                            <X className="size-4" />
-                            Block everyone at @{s.domain}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    )}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        {/* Everyone who is the only person writing from their domain. No
+            heading each — there is nothing to gather them with. */}
+        {alone.length > 0 && (
+          <section>
+            {gathered.length > 0 && (
+              <SectionCaption
+                label="One sender each"
+                count={alone.length}
+                className="bg-background/80 sticky top-0 z-10 backdrop-blur"
+              />
+            )}
+            <ul>
+              {alone.map((s) => (
+                <SenderRow
+                  key={s.sender_email}
+                  sender={s}
+                  selected={selected === s.sender_email}
+                  busy={busy === s.sender_email}
+                  onSelect={onSelect}
+                />
+              ))}
+            </ul>
+          </section>
+        )}
+        <div className="h-6" />
       </div>
     </div>
+  );
+}
+
+/** One waiting sender: who they are, how much is piled up, and nothing else. */
+function SenderRow({
+  sender: s,
+  selected,
+  busy,
+  onSelect,
+}: {
+  sender: SenderSummary;
+  selected: boolean;
+  busy: boolean;
+  onSelect: (s: SenderSummary) => void;
+}) {
+  return (
+    <li
+      onClick={() => onSelect(s)}
+      className={cn(
+        "border-border/70 relative flex cursor-pointer items-center gap-3 border-b px-6 py-2.5 transition-colors",
+        selected ? "bg-accent" : "hover:bg-surface/70",
+        busy && "opacity-60",
+      )}
+    >
+      {selected && (
+        <span className="bg-primary absolute inset-y-1 left-0 w-[3px] rounded-r-full" />
+      )}
+      <SenderAvatar
+        name={s.sender_name}
+        email={s.sender_email}
+        domain={s.domain}
+        size="md"
+      />
+
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13.5px] font-medium tracking-[-0.01em]">
+          {s.sender_name ?? s.sender_email}
+        </div>
+        {/* Only when it adds something: plenty of senders have no display name,
+            and their address on both lines is the same repetition in miniature. */}
+        {s.sender_name && (
+          <div className="text-muted-foreground truncate text-[12px]">
+            {s.sender_email}
+          </div>
+        )}
+      </div>
+
+      <div className="shrink-0 text-right">
+        <div className="tnum text-[12px] font-semibold">
+          {s.message_count.toLocaleString()}
+        </div>
+        <div className="text-subtle text-[10.5px] whitespace-nowrap">
+          {relativeTime(s.latest_received_at)}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * The three verdicts that apply to a whole domain, on the group heading.
+ *
+ * They used to hang off every row in the group, which repeated the same menu
+ * once per sender and asked you to rule on forty senders from a card about one
+ * of them. On the heading there is exactly one, next to the count it governs.
+ */
+function DomainMenu({
+  domain,
+  senders,
+  messages,
+  busy,
+  onAct,
+}: {
+  domain: string;
+  senders: number;
+  messages: number;
+  busy: boolean;
+  onAct: (action: DecisionAction) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          disabled={busy}
+          aria-label={`Rule on everyone at ${domain}`}
+          className="text-subtle hover:text-foreground hover:bg-secondary -my-1 inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[10.5px] font-semibold tracking-normal transition-colors disabled:opacity-50"
+        >
+          {senders} senders
+          <ChevronDown className="size-3" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuLabel className="text-subtle text-[11px] font-normal">
+          {senders} senders · {messages.toLocaleString()} gated messages at @
+          {domain}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => onAct("allowDomain")}>
+          <Check className="size-4" />
+          Allow everyone at @{domain}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => onAct("blockDomain")}
+          variant="destructive"
+        >
+          <X className="size-4" />
+          Block everyone at @{domain}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => onAct("blockDomainAndDelete")}
+          variant="destructive"
+        >
+          <Trash2 className="size-4" />
+          Block and delete everyone at @{domain}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -263,7 +362,11 @@ const MODES: { value: GatekeeperMode; label: string; blurb: string }[] = [
     label: "Balanced",
     blurb: "First-time senders knock; anyone already known behaves normally.",
   },
-  { value: "off", label: "Off", blurb: "Everything reaches the inbox. Blocks still apply." },
+  {
+    value: "off",
+    label: "Off",
+    blurb: "Everything reaches the inbox. Blocks still apply.",
+  },
 ];
 
 /** §14's modes, set per account. */

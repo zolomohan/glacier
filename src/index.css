@@ -1,4 +1,5 @@
-@import "@fontsource-variable/outfit";
+@import "@fontsource-variable/afacad";
+@import "@fontsource-variable/inter";
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -29,7 +30,16 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
-  --font-sans: "Outfit Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  /*
+   * Two faces, one job each. Afacad — humanist, slightly narrow, a little warm
+   * in the terminals — names things: pane titles, section headings, dialogs.
+   * Inter reads everything else; it was drawn for 11–13px UI text, which is the
+   * size nearly all of this app runs at, and it is neutral enough to leave the
+   * character to the headings rather than compete with them.
+   */
+  --font-display: "Afacad Variable", "Afacad", -apple-system, sans-serif;
+  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont,
+    sans-serif;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -82,36 +92,41 @@
   --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.04), 0 4px 16px oklch(0 0 0 / 0.05);
 }
 
+/*
+ * Dark is charcoal, not void: the base is #191919, and everything above it is
+ * lifted to keep the same steps apart that the light theme has. Pitch black
+ * makes every panel edge a hard seam and turns white text into glare.
+ */
 .dark {
-  --background: oklch(0.145 0 0);
+  --background: oklch(0.213 0 0); /* #191919 */
   --foreground: oklch(0.97 0 0);
-  --surface: oklch(0.175 0 0);
-  --elevated: oklch(0.205 0 0);
+  --surface: oklch(0.243 0 0);
+  --elevated: oklch(0.272 0 0);
 
-  --card: oklch(0.195 0 0);
+  --card: oklch(0.262 0 0);
   --card-foreground: var(--foreground);
-  --popover: oklch(0.205 0 0);
+  --popover: oklch(0.272 0 0);
   --popover-foreground: var(--foreground);
 
   --primary: oklch(0.97 0 0);
-  --primary-foreground: oklch(0.175 0 0);
+  --primary-foreground: oklch(0.213 0 0);
 
-  --secondary: oklch(0.25 0 0);
+  --secondary: oklch(0.305 0 0);
   --secondary-foreground: oklch(0.96 0 0);
 
-  --muted: oklch(0.24 0 0);
-  --muted-foreground: oklch(0.69 0 0);
-  --subtle: oklch(0.56 0 0);
+  --muted: oklch(0.295 0 0);
+  --muted-foreground: oklch(0.71 0 0);
+  --subtle: oklch(0.585 0 0);
 
-  --accent: oklch(0.27 0 0);
+  --accent: oklch(0.325 0 0);
   --accent-foreground: oklch(0.97 0 0);
 
   --destructive: oklch(0.66 0.15 26);
-  --destructive-foreground: oklch(0.17 0 0);
+  --destructive-foreground: oklch(0.213 0 0);
 
-  --border: oklch(1 0 0 / 9%);
-  --border-strong: oklch(1 0 0 / 16%);
-  --input: oklch(1 0 0 / 13%);
+  --border: oklch(1 0 0 / 10%);
+  --border-strong: oklch(1 0 0 / 18%);
+  --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.7 0 0);
 
   --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.3), 0 6px 20px oklch(0 0 0 / 0.28);
@@ -133,6 +148,17 @@
     @apply bg-background text-foreground font-sans antialiased;
     letter-spacing: -0.006em;
     text-rendering: optimizeLegibility;
+  }
+
+  /* Every heading is Afacad, whatever draws it — so a new pane title can't
+     quietly arrive in the body face. Afacad is already narrow, so it gets none
+     of the negative tracking the body text wants. */
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-display;
+    letter-spacing: 0;
   }
 
   /* Chrome is chrome: only mail content should look selectable. */

@@ -2,7 +2,14 @@ import { api } from "@/lib/api";
 import { confirm } from "@/components/ConfirmDialog";
 import { toast } from "sonner";
 
-export type DecisionAction = "allow" | "block" | "allowDomain" | "blockDomain";
+export type DecisionAction =
+  | "allow"
+  | "block"
+  | "allowDomain"
+  | "blockDomain"
+  /** Block, and send their mail to Trash rather than holding it. */
+  | "blockAndDelete"
+  | "blockDomainAndDelete";
 
 export interface DecisionTarget {
   sender_email: string;
@@ -23,6 +30,18 @@ export interface DecisionTarget {
 export type SweepPolicy = "always" | "ask";
 
 /**
+ * Where an allow should send the sender's mail.
+ *
+ * Absent means the inbox, which is what "Allow to Inbox" does and what every
+ * allow did before folders existed.
+ */
+export interface Destination {
+  folderId: number;
+  folderName: string;
+  markRead: boolean;
+}
+
+/**
  * Applies a gatekeeper decision, with the confirmation and the undo.
  *
  * Shared by the queue rows and the sender detail pane so the two can't drift —
@@ -34,13 +53,37 @@ export async function applyDecision(
   action: DecisionAction,
   onDone: () => void,
   sweepPolicy: SweepPolicy = "ask",
+  destination?: Destination,
 ): Promise<boolean> {
-  const wholeDomain = action.endsWith("Domain");
-  const blocking = action === "block" || action === "blockDomain";
+  const wholeDomain = action === "blockDomain" || action === "allowDomain" ||
+    action === "blockDomainAndDelete";
+  const deleting =
+    action === "blockAndDelete" || action === "blockDomainAndDelete";
+  const blocking = action === "block" || action === "blockDomain" || deleting;
 
   try {
+    // Deleting is the one decision here that reaches for the bin, so it is the
+    // one that always asks — including for the queue, which otherwise blocks
+    // without a prompt because undo puts everything back. Undo puts this back
+    // too, but "we binned 400 messages" is not a sentence to spring on someone.
+    if (deleting) {
+      const ok = await confirm({
+        title: wholeDomain
+          ? `Block everyone at ${target.domain} and delete their mail?`
+          : `Block ${target.sender_name ?? target.sender_email} and delete their mail?`,
+        description:
+          "Everything they've sent moves to Trash, and so does everything they " +
+          "send from now on.\n\nTrash is not permanent: Gmail keeps it for 30 " +
+          "days, and Undo brings it straight back.",
+        confirmLabel: "Block and delete",
+        cancelLabel: "Cancel",
+        destructive: true,
+      });
+      if (!ok) return false;
+    }
+
     let sweep = false;
-    if (blocking && sweepPolicy === "always") {
+    if (blocking && (sweepPolicy === "always" || deleting)) {
       sweep = true;
     } else if (blocking) {
       // Blocking can reach into mail already delivered, so confirm that part
@@ -62,22 +105,46 @@ export async function applyDecision(
     }
 
     const moved = await {
-      allow: () => api.allowSender(target.sender_email),
+      allow: () =>
+        api.allowSender(
+          target.sender_email,
+          destination?.folderId ?? null,
+          destination?.markRead ?? false,
+        ),
       block: () => api.blockSender(target.sender_email, sweep),
       allowDomain: () => api.allowDomain(target.sender_email),
       blockDomain: () => api.blockDomain(target.sender_email, sweep),
+      blockAndDelete: () => api.blockSender(target.sender_email, true, true),
+      blockDomainAndDelete: () =>
+        api.blockDomain(target.sender_email, true, true),
     }[action]();
 
     const who = target.sender_name ?? target.sender_email;
     const label = {
-      allow: `Allowed ${who}`,
+      allow: destination ? `${who} → ${destination.folderName}` : `Allowed ${who}`,
       block: `Blocked ${who}`,
       allowDomain: `Allowed everyone at ${target.domain}`,
       blockDomain: `Blocked everyone at ${target.domain}`,
+      blockAndDelete: `Blocked and deleted · ${who}`,
+      blockDomainAndDelete: `Blocked and deleted · ${target.domain}`,
     }[action];
 
+    const count = (n: number, noun: string) =>
+      `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+
+    // Each says what the rule does from now on, not just what moved: a sender
+    // with nothing waiting would otherwise report "0 messages moved" and look
+    // like the rule failed to take.
+    const description = deleting
+      ? `${count(moved, "message")} in Trash · new mail goes there too`
+      : action === "allow" && destination
+        ? `${count(moved, "message")} filed · new mail goes there too${
+            destination.markRead ? ", already read" : ""
+          }`
+        : `${count(moved, "message")} moved`;
+
     toast(label, {
-      description: `${moved.toLocaleString()} message${moved === 1 ? "" : "s"} moved`,
+      description,
       action: {
         label: "Undo",
         onClick: async () => {

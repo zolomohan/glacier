@@ -24,7 +24,17 @@ export type View =
   | "archive"
   | "spam"
   | "trash"
-  | "starred";
+  | "starred"
+  /** One of the user's own folders. Matches Rust's `View::Folder(id)`. */
+  | { folder: number };
+
+export function folderView(id: number): View {
+  return { folder: id };
+}
+
+export function isFolderView(v: View): v is { folder: number } {
+  return typeof v === "object" && "folder" in v;
+}
 
 /**
  * Mirrors the Rust `Reason` enum. Unit variants serialise to a bare string,
@@ -87,6 +97,17 @@ export interface SenderSummary {
   reason: Reason | null;
 }
 
+/** A folder the user made for allowed senders to land in — a Gmail label. */
+export interface Folder {
+  id: number;
+  name: string;
+  gmail_label_id: string;
+  message_count: number;
+  unread_count: number;
+  /** How many sender rules file mail here. */
+  sender_count: number;
+}
+
 export type RuleKind = "sender" | "domain";
 
 /** A rule the user has set on a sender or domain, in either direction. */
@@ -99,6 +120,12 @@ export interface RuleEntry {
   message_count: number;
   latest_received_at: number | null;
   decided_at: number;
+  /** Where an allow rule files their mail. `null` is the inbox. */
+  folder_id: number | null;
+  folder_name: string | null;
+  mark_read: boolean;
+  /** Whether a block sends their mail straight to Trash. */
+  auto_delete: boolean;
 }
 
 export interface MessageBody {
@@ -132,6 +159,47 @@ export type SyncStage =
 /** Progress carries the mailbox it belongs to: a sync outlives an account
     switch, so the receiver has to know whose numbers these are. */
 export type SyncProgress = SyncStage & { account: string };
+
+/**
+ * The same answer as `explainReason`, without naming the sender.
+ *
+ * For lists, where the address is already on the row directly above and
+ * repeating it in the sentence turns §10's explanation into wallpaper.
+ */
+export function reasonLabel(reason: Reason | null): string | null {
+  if (!reason) return null;
+  if (typeof reason === "object") {
+    if ("domain_rule" in reason) return `Your rule for @${reason.domain_rule.domain}`;
+    return `Your rule for the list ${reason.list_rule.list_id}`;
+  }
+  switch (reason) {
+    case "sender_rule":
+      return "Your rule for this sender";
+    case "user_sent_to":
+      return "You've written to them before";
+    case "seen_before":
+      return "You've had mail from them before";
+    case "thread_accepted":
+      return "Part of a conversation you accepted";
+    case "first_contact":
+      return "First contact";
+    case "gatekeeper_off":
+      return "Gatekeeper is off";
+    case "own_address":
+      return "You sent this";
+  }
+}
+
+/** Identity of a reason, so a list can tell when it changes between rows. */
+export function reasonKey(reason: Reason | null): string {
+  if (!reason) return "";
+  if (typeof reason === "object") {
+    return "domain_rule" in reason
+      ? `domain:${reason.domain_rule.domain}`
+      : `list:${reason.list_rule.list_id}`;
+  }
+  return reason;
+}
 
 /** The "why is this email here?" sentence (§10). */
 export function explainReason(reason: Reason | null, email: string): string | null {
@@ -187,15 +255,30 @@ export const api = {
   getMessageBody: (messageId: string) =>
     invoke<MessageBody>("get_message_body", { messageId }),
 
-  allowSender: (email: string) => invoke<number>("allow_sender", { email }),
+  /** `folderId` of null is "Allow to Inbox"; a folder files their mail there
+      instead, optionally already read. */
+  allowSender: (email: string, folderId: number | null = null, markRead = false) =>
+    invoke<number>("allow_sender", { email, folderId, markRead }),
   allowDomain: (email: string) => invoke<number>("allow_domain", { email }),
+
+  listFolders: () => invoke<Folder[]>("list_folders"),
+  /** A folder's contents, grouped by sender the way the queue is. */
+  listFolderSenders: (folderId: number, limit = 500) =>
+    invoke<SenderSummary[]>("list_folder_senders", { folderId, limit }),
+  /** Creates the Gmail label behind the folder, or adopts one already named
+      the same. */
+  createFolder: (name: string) => invoke<Folder>("create_folder", { name }),
+  /** Local only: the Gmail label and the mail under it are left alone. */
+  deleteFolder: (folderId: number) => invoke<void>("delete_folder", { folderId }),
   /** Ask before blocking: non-zero `in_inbox` means delivered mail would move. */
   previewBlock: (email: string, wholeDomain: boolean) =>
     invoke<BlockPreview>("preview_block", { email, wholeDomain }),
-  blockSender: (email: string, sweepInbox = false) =>
-    invoke<number>("block_sender", { email, sweepInbox }),
-  blockDomain: (email: string, sweepInbox = false) =>
-    invoke<number>("block_domain", { email, sweepInbox }),
+  /** `autoDelete` sends their mail to Trash — this and everything to come.
+      Trash, not oblivion: Gmail keeps it for 30 days. */
+  blockSender: (email: string, sweepInbox = false, autoDelete = false) =>
+    invoke<number>("block_sender", { email, sweepInbox, autoDelete }),
+  blockDomain: (email: string, sweepInbox = false, autoDelete = false) =>
+    invoke<number>("block_domain", { email, sweepInbox, autoDelete }),
   listBlocked: () => invoke<RuleEntry[]>("list_blocked"),
   listAllowed: () => invoke<RuleEntry[]>("list_allowed"),
   listMessagesFrom: (target: string, wholeDomain: boolean, limit = 200) =>

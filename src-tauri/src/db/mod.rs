@@ -21,6 +21,31 @@ pub enum View {
     Spam,
     Trash,
     Starred,
+    /// One of the user's own folders, by id. Serialises as `{"folder": 3}`.
+    Folder(i64),
+}
+
+/// A folder the user made for allowed senders to land in, and how much is in it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Folder {
+    pub id: i64,
+    pub name: String,
+    pub gmail_label_id: String,
+    pub message_count: i64,
+    pub unread_count: i64,
+    /// How many sender rules currently file mail here, so deleting a folder can
+    /// say what it would undo.
+    pub sender_count: i64,
+}
+
+/// Where a trusted sender's mail should be filed, resolved to what both Gmail
+/// and the local store need to do it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub folder_id: i64,
+    pub folder_name: String,
+    pub gmail_label_id: String,
+    pub mark_read: bool,
 }
 
 /// One row in a message list, shaped for the UI.
@@ -109,6 +134,14 @@ pub struct RuleEntry {
     pub message_count: i64,
     pub latest_received_at: Option<i64>,
     pub decided_at: i64,
+    /// Where an allow rule files their mail. `None` is the inbox. Always `None`
+    /// for a block, and for domain rules, which route nowhere.
+    pub folder_id: Option<i64>,
+    pub folder_name: Option<String>,
+    pub mark_read: bool,
+    /// Whether a block sends their mail straight to Trash. Always false for an
+    /// allow, which has nothing to delete.
+    pub auto_delete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -399,12 +432,94 @@ impl Db {
     /// trust (sent-to, seen-before) is untouched and will apply again, which is
     /// the point — "undecided" means the engine gets to decide.
     pub fn clear_sender_rule(&self, account_id: i64, address: &Address) -> Result<()> {
+        // The folder and the auto-delete were part of the rule, so they go with
+        // it. Leaving either set would quietly re-file or bin their mail the
+        // moment inferred trust let them back in, which is not what "undecided"
+        // should mean.
         self.conn.execute(
-            "UPDATE senders SET status = 'unknown', updated_at = ?3
+            "UPDATE senders SET status = 'unknown', folder_id = NULL, mark_read = 0,
+                                auto_delete = 0, updated_at = ?3
              WHERE account_id = ?1 AND canonical = ?2",
             params![account_id, address.canonical, now_ms()],
         )?;
         Ok(())
+    }
+
+    /// Whether a blocked sender's mail should go straight to Trash.
+    ///
+    /// Only ever true for a sender the user blocked *and* asked to auto-delete;
+    /// the flag is cleared whenever the rule is.
+    pub fn sender_auto_delete(&self, account_id: i64, canonical: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT auto_delete FROM senders
+                  WHERE account_id = ?1 AND canonical = ?2 AND status = 'blocked'",
+                params![account_id, canonical],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            == 1)
+    }
+
+    pub fn set_sender_auto_delete(
+        &self,
+        account_id: i64,
+        address: &Address,
+        auto_delete: bool,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE senders SET auto_delete = ?3, updated_at = ?4
+              WHERE account_id = ?1 AND canonical = ?2",
+            params![
+                account_id,
+                address.canonical,
+                auto_delete as i64,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether this address is covered by *any* rule that says bin it — their
+    /// own, or the block on their domain.
+    ///
+    /// Checked as one question because the sync path only needs one answer, and
+    /// because a sender blocked by their domain has no row of their own to
+    /// carry the flag.
+    pub fn should_auto_delete(&self, account_id: i64, address: &Address) -> Result<bool> {
+        if self.sender_auto_delete(account_id, &address.canonical)? {
+            return Ok(true);
+        }
+        // Their own rule, in either direction, settles it. The narrower rule
+        // wins here exactly as it does in the engine (§4 rule 4): a sender
+        // blocked without "and delete" keeps their mail, and one the user
+        // trusts is not binned because of the company they keep.
+        if self.sender_status(account_id, &address.canonical)? != SenderStatus::Unknown {
+            return Ok(false);
+        }
+        self.domain_auto_delete(account_id, &address.domain)
+    }
+
+    fn domain_auto_delete(&self, account_id: i64, domain: &str) -> Result<bool> {
+        for candidate in domain_candidates(domain) {
+            let row: Option<(String, i64)> = self
+                .conn
+                .query_row(
+                    "SELECT status, auto_delete FROM domain_rules
+                      WHERE account_id = ?1 AND domain = ?2",
+                    params![account_id, candidate],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            // Stop at the first rule found, matched or not: a trusted parent
+            // domain shouldn't be searched past for a blocked grandparent.
+            if let Some((status, auto_delete)) = row {
+                return Ok(status == "blocked" && auto_delete == 1);
+            }
+        }
+        Ok(false)
     }
 
     /// How much mail from this sender is currently sitting in the inbox.
@@ -451,15 +566,314 @@ impl Db {
         )?)
     }
 
+    // ---- folders ----
+
+    /// Records a folder and the Gmail label behind it.
+    ///
+    /// Upserts on the name so adopting a label that already exists in Gmail —
+    /// a "Newsletters" the user made years ago — reuses it rather than failing.
+    pub fn upsert_folder(&self, account_id: i64, name: &str, gmail_label_id: &str) -> Result<i64> {
+        let now = now_ms();
+        self.conn.execute(
+            "INSERT INTO folders (account_id, name, gmail_label_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT (account_id, name) DO UPDATE SET
+                 gmail_label_id = ?3, updated_at = ?4",
+            params![account_id, name.trim(), gmail_label_id, now],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND name = ?2",
+            params![account_id, name.trim()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Puts a hidden folder back on the sidebar. Naming a folder you had
+    /// previously removed is a clear request to have it back, and is the only
+    /// way to undo hiding one.
+    pub fn show_folder(&self, account_id: i64, folder_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET hidden = 0, updated_at = ?3
+              WHERE account_id = ?1 AND id = ?2",
+            params![account_id, folder_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_folders(&self, account_id: i64) -> Result<Vec<Folder>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.name, f.gmail_label_id,
+                    (SELECT COUNT(*) FROM messages m
+                      WHERE m.account_id = ?1 AND (m.folder_id = f.id
+                            OR m.label_ids LIKE '%\"' || f.gmail_label_id || '\"%')
+                        AND m.label_ids NOT LIKE '%\"TRASH\"%'
+                        AND m.label_ids NOT LIKE '%\"SPAM\"%'),
+                    (SELECT COUNT(*) FROM messages m
+                      WHERE m.account_id = ?1 AND (m.folder_id = f.id
+                            OR m.label_ids LIKE '%\"' || f.gmail_label_id || '\"%')
+                        AND m.is_unread = 1
+                        AND m.label_ids NOT LIKE '%\"TRASH\"%'
+                        AND m.label_ids NOT LIKE '%\"SPAM\"%'),
+                    (SELECT COUNT(*) FROM senders s
+                      WHERE s.account_id = ?1 AND s.folder_id = f.id)
+             FROM folders f
+             WHERE f.account_id = ?1 AND f.hidden = 0
+             ORDER BY f.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| {
+            Ok(Folder {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                gmail_label_id: r.get(2)?,
+                message_count: r.get(3)?,
+                unread_count: r.get(4)?,
+                sender_count: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// What counts as being in a folder.
+    ///
+    /// Two ways in, because a folder has two origins. Mail this app filed
+    /// carries `folder_id`, set the moment the rule ran. Mail the user had
+    /// already labelled in Gmail — the labels they made years before installing
+    /// this — carries only the label, and importing those folders would show
+    /// them empty if we asked about `folder_id` alone. Gmail stays the source
+    /// of truth (§6); `folder_id` is this app's own note of what it did.
+    fn in_folder(&self, account_id: i64, folder_id: i64) -> Result<String> {
+        let label = self
+            .conn
+            .query_row(
+                "SELECT gmail_label_id FROM folders WHERE account_id = ?1 AND id = ?2",
+                params![account_id, folder_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        // Gmail label ids are `[A-Za-z0-9_-]`; anything else cannot have come
+        // from Gmail and has no business being interpolated into SQL.
+        let label: String = label
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        Ok(format!(
+            "(m.folder_id = {folder_id} OR m.label_ids LIKE '%\"{label}\"%')"
+        ))
+    }
+
+    pub fn folder(&self, account_id: i64, folder_id: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT name, gmail_label_id FROM folders WHERE account_id = ?1 AND id = ?2",
+                params![account_id, folder_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Takes a folder off this app's sidebar. The Gmail label and the mail
+    /// inside it are left alone — the user's mail is Gmail's (§6), and deleting
+    /// a label there would take their filing with it.
+    ///
+    /// Hidden rather than deleted, because every sync re-reads the mailbox's
+    /// labels and a deleted row would reappear on the next one. Senders routed
+    /// here fall back to the inbox and the messages already filed rejoin the
+    /// inbox list, since the folder that was keeping them out of it is gone.
+    /// Nothing is lost either way.
+    pub fn delete_folder(&self, account_id: i64, folder_id: i64) -> Result<()> {
+        // Done by hand: the `ON DELETE SET NULL` that used to do this only
+        // fires on a real delete.
+        self.conn.execute(
+            "UPDATE senders SET folder_id = NULL, mark_read = 0, updated_at = ?3
+              WHERE account_id = ?1 AND folder_id = ?2",
+            params![account_id, folder_id, now_ms()],
+        )?;
+        self.conn.execute(
+            "UPDATE messages SET folder_id = NULL, updated_at = ?3
+              WHERE account_id = ?1 AND folder_id = ?2",
+            params![account_id, folder_id, now_ms()],
+        )?;
+        self.conn.execute(
+            "UPDATE folders SET hidden = 1, updated_at = ?3
+              WHERE account_id = ?1 AND id = ?2",
+            params![account_id, folder_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Where this sender's mail should be filed, or `None` for the inbox.
+    pub fn sender_route(&self, account_id: i64, canonical: &str) -> Result<Option<Route>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT f.id, f.name, f.gmail_label_id, s.mark_read
+                   FROM senders s JOIN folders f ON f.id = s.folder_id
+                  WHERE s.account_id = ?1 AND s.canonical = ?2 AND s.status = 'trusted'",
+                params![account_id, canonical],
+                |r| {
+                    Ok(Route {
+                        folder_id: r.get(0)?,
+                        folder_name: r.get(1)?,
+                        gmail_label_id: r.get(2)?,
+                        mark_read: r.get::<_, i64>(3)? == 1,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Points a sender at a folder, or back at the inbox when `folder_id` is
+    /// `None`. Assumes the caller has already made them trusted.
+    pub fn set_sender_route(
+        &self,
+        account_id: i64,
+        address: &Address,
+        folder_id: Option<i64>,
+        mark_read: bool,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE senders SET folder_id = ?3, mark_read = ?4, updated_at = ?5
+              WHERE account_id = ?1 AND canonical = ?2",
+            params![
+                account_id,
+                address.canonical,
+                folder_id,
+                mark_read as i64,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Files a message into a folder, or back into the inbox with `None`.
+    pub fn set_message_folder(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+        folder_id: Option<i64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET folder_id = ?3, updated_at = ?4
+              WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, folder_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Mirrors a trash or untrash locally, so the message leaves (or rejoins)
+    /// every list straight away rather than at the next sync.
+    ///
+    /// Views are driven by the cached `label_ids`, so this edits that JSON array
+    /// rather than inventing a placement: TRASH is Gmail's own answer to "where
+    /// is this?", and keeping one source of truth for it means the Trash screen,
+    /// the queue count and the folder counts all agree without extra rules.
+    pub fn set_message_trashed(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+        trashed: bool,
+    ) -> Result<()> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT label_ids FROM messages
+                  WHERE account_id = ?1 AND gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else { return Ok(()) };
+
+        let mut labels: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        labels.retain(|l| l != "TRASH");
+        if trashed {
+            labels.push("TRASH".to_string());
+            // Gmail takes a trashed message out of the inbox, and the local
+            // cache has to say the same or it would show up in both.
+            labels.retain(|l| l != "INBOX");
+        }
+        self.conn.execute(
+            "UPDATE messages SET label_ids = ?3, updated_at = ?4
+              WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![
+                account_id,
+                gmail_message_id,
+                serde_json::to_string(&labels)?,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a message read locally, mirroring the UNREAD label we just took off
+    /// in Gmail so the folder's unread count is right before the next sync.
+    pub fn mark_message_read(&self, account_id: i64, gmail_message_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET is_unread = 0, updated_at = ?3
+              WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The folders a set of messages currently sit in, so an action that undoes
+    /// the filing knows which labels to take off in Gmail.
+    pub fn folders_of_messages(
+        &self,
+        account_id: i64,
+        gmail_message_ids: &[String],
+    ) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for id in gmail_message_ids {
+            let label: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT f.gmail_label_id FROM messages m
+                       JOIN folders f ON f.id = m.folder_id
+                      WHERE m.account_id = ?1 AND m.gmail_message_id = ?2",
+                    params![account_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(label) = label {
+                if !out.contains(&label) {
+                    out.push(label);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     // ---- rules ----
 
     pub fn set_domain_rule(&self, account_id: i64, domain: &str, status: RuleStatus) -> Result<()> {
+        self.set_domain_rule_with(account_id, domain, status, false)
+    }
+
+    /// As `set_domain_rule`, but says whether a block should bin the mail too.
+    pub fn set_domain_rule_with(
+        &self,
+        account_id: i64,
+        domain: &str,
+        status: RuleStatus,
+        auto_delete: bool,
+    ) -> Result<()> {
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO domain_rules (account_id, domain, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT (account_id, domain) DO UPDATE SET status = ?3, updated_at = ?4",
-            params![account_id, domain.to_lowercase(), status.as_str(), now],
+            "INSERT INTO domain_rules
+                 (account_id, domain, status, auto_delete, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT (account_id, domain) DO UPDATE SET
+                 status = ?3, auto_delete = ?4, updated_at = ?5",
+            params![
+                account_id,
+                domain.to_lowercase(),
+                status.as_str(),
+                auto_delete as i64,
+                now
+            ],
         )?;
         Ok(())
     }
@@ -846,24 +1260,37 @@ impl Db {
         // Gmail's labels stay authoritative for its own folders, so a message
         // the user trashed on their phone leaves these lists on next sync
         // without needing a placement of its own.
+        // Inbox and Archive both exclude filed mail explicitly. A routed message
+        // keeps `placement = 'inbox'` — it was let through, after all — and its
+        // cached `label_ids` still carry the INBOX it arrived with, so the
+        // folder is the only thing that knows it has been moved out of the way.
         let predicate = match view {
             View::Inbox => {
-                "m.placement = 'inbox' AND m.label_ids LIKE '%\"INBOX\"%'
+                "m.placement = 'inbox' AND m.folder_id IS NULL
+                 AND m.label_ids LIKE '%\"INBOX\"%'
                  AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'"
+                    .to_string()
             }
-            View::Gatekeeper => AWAITING_DECISION,
-            View::Sent => "m.label_ids LIKE '%\"SENT\"%'",
-            View::Drafts => "m.label_ids LIKE '%\"DRAFT\"%'",
-            View::Spam => "m.label_ids LIKE '%\"SPAM\"%'",
-            View::Trash => "m.label_ids LIKE '%\"TRASH\"%'",
-            View::Starred => {
-                "m.is_starred = 1 AND m.label_ids NOT LIKE '%\"TRASH\"%'"
-            }
+            View::Gatekeeper => AWAITING_DECISION.to_string(),
+            View::Sent => "m.label_ids LIKE '%\"SENT\"%'".to_string(),
+            View::Drafts => "m.label_ids LIKE '%\"DRAFT\"%'".to_string(),
+            View::Spam => "m.label_ids LIKE '%\"SPAM\"%'".to_string(),
+            View::Trash => "m.label_ids LIKE '%\"TRASH\"%'".to_string(),
+            View::Starred => "m.is_starred = 1 AND m.label_ids NOT LIKE '%\"TRASH\"%'".to_string(),
             View::Archive => {
                 "m.label_ids NOT LIKE '%\"INBOX\"%' AND m.label_ids NOT LIKE '%\"TRASH\"%'
                  AND m.label_ids NOT LIKE '%\"SPAM\"%' AND m.label_ids NOT LIKE '%\"SENT\"%'
-                 AND m.placement = 'inbox'"
+                 AND m.placement = 'inbox' AND m.folder_id IS NULL"
+                    .to_string()
             }
+            // Interpolated rather than bound: the parameter slots are already
+            // spoken for by limit/offset/search, and `in_folder` sanitises the
+            // only part of it that didn't come from this app.
+            View::Folder(id) => format!(
+                "{}
+                 AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'",
+                self.in_folder(account_id, id)?
+            ),
         };
 
         // Search runs against the local cache only. Gmail's own search would be
@@ -927,6 +1354,28 @@ impl Db {
              AND m.label_ids NOT LIKE '%\"SPAM\"%'
              AND m.label_ids NOT LIKE '%\"SENT\"%'
              AND s.status = 'unknown'",
+            limit,
+        )
+    }
+
+    /// What's in a folder, grouped by sender for the same reason the queue is:
+    /// a folder exists because a rule sends someone's mail there, so the thing
+    /// the user is actually looking for is a *correspondent*, not a message.
+    /// One vendor's receipts arrive by the hundred and read identically.
+    pub fn list_folder_senders(
+        &self,
+        account_id: i64,
+        folder_id: i64,
+        limit: i64,
+    ) -> Result<Vec<SenderSummary>> {
+        self.senders_grouped(
+            account_id,
+            &format!(
+                "{}
+                 AND m.label_ids NOT LIKE '%\"TRASH\"%'
+                 AND m.label_ids NOT LIKE '%\"SPAM\"%'",
+                self.in_folder(account_id, folder_id)?
+            ),
             limit,
         )
     }
@@ -1037,9 +1486,11 @@ impl Db {
 
         let mut stmt = self.conn.prepare(
             "SELECT s.email, s.display_name, s.domain, s.updated_at,
-                    COUNT(m.id), MAX(m.received_at)
+                    COUNT(m.id), MAX(m.received_at), f.id, f.name, s.mark_read,
+                    s.auto_delete
              FROM senders s
              LEFT JOIN messages m ON m.sender_id = s.id AND m.account_id = ?1
+             LEFT JOIN folders f ON f.id = s.folder_id
              WHERE s.account_id = ?1 AND s.status = ?2
              GROUP BY s.id
              ORDER BY s.updated_at DESC",
@@ -1053,6 +1504,10 @@ impl Db {
                 decided_at: r.get(3)?,
                 message_count: r.get(4)?,
                 latest_received_at: r.get(5)?,
+                folder_id: r.get(6)?,
+                folder_name: r.get(7)?,
+                mark_read: r.get::<_, i64>(8)? == 1,
+                auto_delete: r.get::<_, i64>(9)? == 1,
             })
         })?;
         out.extend(rows.collect::<Result<Vec<_>, _>>()?);
@@ -1061,7 +1516,7 @@ impl Db {
         // produced a single sender row with that status, so counting them
         // separately is the only way the screen reflects every rule in force.
         let mut stmt = self.conn.prepare(
-            "SELECT d.domain, d.updated_at,
+            "SELECT d.domain, d.updated_at, d.auto_delete,
                     (SELECT COUNT(*) FROM messages m
                      JOIN senders s2 ON s2.id = m.sender_id
                      WHERE m.account_id = ?1
@@ -1082,8 +1537,12 @@ impl Db {
                 display_name: None,
                 domain,
                 decided_at: r.get(1)?,
-                message_count: r.get(2)?,
-                latest_received_at: r.get(3)?,
+                auto_delete: r.get::<_, i64>(2)? == 1,
+                message_count: r.get(3)?,
+                latest_received_at: r.get(4)?,
+                folder_id: None,
+                folder_name: None,
+                mark_read: false,
             })
         })?;
         out.extend(rows.collect::<Result<Vec<_>, _>>()?);
@@ -1203,6 +1662,56 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // Folder routing. NULL throughout means "the inbox", which is what every
+    // existing allow rule meant before folders existed, so no rule changes
+    // behaviour on upgrade.
+    if !column_exists(conn, "senders", "folder_id")? {
+        conn.execute(
+            "ALTER TABLE senders ADD COLUMN folder_id INTEGER
+                 REFERENCES folders(id) ON DELETE SET NULL",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "senders", "mark_read")? {
+        conn.execute(
+            "ALTER TABLE senders ADD COLUMN mark_read INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "messages", "folder_id")? {
+        conn.execute(
+            "ALTER TABLE messages ADD COLUMN folder_id INTEGER
+                 REFERENCES folders(id) ON DELETE SET NULL",
+            [],
+        )?;
+    }
+    // Auto-delete on a block. 0 everywhere on upgrade, so no existing block
+    // starts throwing mail away because the app was updated.
+    if !column_exists(conn, "senders", "auto_delete")? {
+        conn.execute(
+            "ALTER TABLE senders ADD COLUMN auto_delete INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "folders", "hidden")? {
+        conn.execute(
+            "ALTER TABLE folders ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !column_exists(conn, "domain_rules", "auto_delete")? {
+        conn.execute(
+            "ALTER TABLE domain_rules ADD COLUMN auto_delete INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // Indexed here rather than in schema.sql, which runs before this and would
+    // reference a column an existing `messages` table doesn't have yet.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_messages_folder
+             ON messages (account_id, folder_id, received_at DESC)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -1634,6 +2143,405 @@ mod tests {
         let queue = db.list_gatekeeper_senders(account, 500).unwrap();
         assert_eq!(queue.len(), 1);
         assert_eq!(db.view_count(account, View::Gatekeeper).unwrap(), 1);
+    }
+
+    // ---- folders ----
+
+    /// Opening a database made by an older build must work.
+    ///
+    /// This caught a real one: the index on `messages.folder_id` was declared in
+    /// schema.sql, which runs in full before `migrate` and hits a `CREATE TABLE
+    /// IF NOT EXISTS messages` that does nothing on an existing install — so the
+    /// index referenced a column that wasn't there yet and every upgrade failed
+    /// to open its own database. A fresh in-memory database can't show that,
+    /// because there the CREATE TABLE really does create the column.
+    #[test]
+    fn a_database_from_before_folders_still_opens() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        // The shape of the tables the folder work changed, as they were before
+        // it. Enough to reproduce the upgrade, not the whole old schema.
+        conn.execute_batch(
+            "CREATE TABLE accounts (
+                 id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE,
+                 canonical_email TEXT NOT NULL, history_id TEXT,
+                 initial_sync_done INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE senders (
+                 id INTEGER PRIMARY KEY,
+                 account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 email TEXT NOT NULL, canonical TEXT NOT NULL, display_name TEXT,
+                 domain TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unknown',
+                 first_seen INTEGER, last_seen INTEGER,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                 UNIQUE (account_id, canonical));
+             CREATE TABLE messages (
+                 id INTEGER PRIMARY KEY,
+                 account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 gmail_message_id TEXT NOT NULL, gmail_thread_id TEXT NOT NULL,
+                 sender_id INTEGER REFERENCES senders(id) ON DELETE SET NULL,
+                 subject TEXT, snippet TEXT, received_at INTEGER NOT NULL,
+                 label_ids TEXT NOT NULL DEFAULT '[]', list_id TEXT,
+                 is_unread INTEGER NOT NULL DEFAULT 0,
+                 is_starred INTEGER NOT NULL DEFAULT 0,
+                 placement TEXT NOT NULL DEFAULT 'inbox',
+                 reason TEXT,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                 UNIQUE (account_id, gmail_message_id));
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+
+        let db = Db::init(conn).expect("an older database should still open");
+
+        // And it comes out the other side able to do the new work.
+        let account = db.upsert_account(&addr("me@gmail.com")).unwrap();
+        let a = addr("digest@newsletter.example");
+        let folder = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+        db.set_sender_status(account, &a, SenderStatus::Trusted).unwrap();
+        db.set_sender_route(account, &a, Some(folder), true).unwrap();
+        assert!(db.sender_route(account, &a.canonical).unwrap().is_some());
+    }
+
+    /// A folder rule is an allow, not a block: the sender is trusted and their
+    /// mail is let through. It just lands somewhere other than the inbox.
+    #[test]
+    fn a_folder_rule_files_mail_without_hiding_it_from_the_engine() {
+        let (db, account) = db();
+        let a = addr("digest@newsletter.example");
+        let folder = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+        let msg = format!("msg-{}-500", a.email);
+
+        db.set_sender_status(account, &a, SenderStatus::Trusted).unwrap();
+        db.set_sender_route(account, &a, Some(folder), true).unwrap();
+        db.set_message_folder(account, &msg, Some(folder)).unwrap();
+        db.mark_message_read(account, &msg).unwrap();
+
+        // Still trusted, so nothing about them goes back to knocking.
+        assert_eq!(place(&db, account, &a.email, "t2", 1_000), Placement::Inbox);
+        // But their mail is out of the inbox and in the folder.
+        assert_eq!(db.view_count(account, View::Inbox).unwrap(), 0);
+        assert_eq!(db.view_count(account, View::Folder(folder)).unwrap(), 1);
+        // And filed mail isn't archived mail — Archive would be the wrong home
+        // for something the user deliberately gave a place to.
+        assert_eq!(db.view_count(account, View::Archive).unwrap(), 0);
+
+        let listed = db.list_folders(account).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].message_count, 1);
+        assert_eq!(listed[0].unread_count, 0, "mark_read applied");
+        assert_eq!(listed[0].sender_count, 1);
+    }
+
+    /// A folder is read the way the queue is: by correspondent, because one
+    /// vendor's receipts arrive by the hundred and read identically.
+    #[test]
+    fn a_folder_lists_its_senders_not_its_messages() {
+        let (db, account) = db();
+        let folder = db.upsert_folder(account, "Receipts", "Label_7").unwrap();
+        let vendor = addr("receipts@shop.example");
+        let other = addr("billing@utility.example");
+        let elsewhere = addr("john@example.com");
+
+        // Three from one vendor, one from another, and one left in the inbox.
+        for at in [500, 600, 700] {
+            record(&db, account, &vendor.email, "t1", at, Placement::Inbox);
+            db.set_message_folder(account, &format!("msg-{}-{at}", vendor.email), Some(folder))
+                .unwrap();
+        }
+        record(&db, account, &other.email, "t2", 800, Placement::Inbox);
+        db.set_message_folder(account, &format!("msg-{}-800", other.email), Some(folder))
+            .unwrap();
+        record(&db, account, &elsewhere.email, "t3", 900, Placement::Inbox);
+
+        let senders = db.list_folder_senders(account, folder, 500).unwrap();
+        assert_eq!(senders.len(), 2, "two correspondents, not five messages");
+
+        let vendor_row = senders
+            .iter()
+            .find(|s| s.sender_email == vendor.email)
+            .unwrap();
+        assert_eq!(vendor_row.message_count, 3);
+        // Newest first within the sender, so the row stands for their latest.
+        assert_eq!(vendor_row.latest_received_at, 700);
+        // And the busiest sender leads, which is what makes the list readable.
+        assert_eq!(senders[0].sender_email, vendor.email);
+
+        // Mail that was never filed here belongs to no folder row.
+        assert!(!senders.iter().any(|s| s.sender_email == elsewhere.email));
+    }
+
+    #[test]
+    fn the_route_is_only_read_for_a_sender_who_is_actually_trusted() {
+        let (db, account) = db();
+        let a = addr("digest@newsletter.example");
+        let folder = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+
+        db.set_sender_status(account, &a, SenderStatus::Trusted).unwrap();
+        db.set_sender_route(account, &a, Some(folder), false).unwrap();
+        assert!(db.sender_route(account, &a.canonical).unwrap().is_some());
+
+        // Blocking someone must not leave a rule behind that would file their
+        // mail the moment anything let it through again.
+        db.set_sender_status(account, &a, SenderStatus::Blocked).unwrap();
+        assert!(db.sender_route(account, &a.canonical).unwrap().is_none());
+    }
+
+    /// Clearing the rule clears the destination with it. Otherwise a sender the
+    /// user returned to undecided would still be filed away by inferred trust,
+    /// with no rule on any screen to explain why.
+    #[test]
+    fn returning_a_sender_to_undecided_forgets_where_their_mail_was_going() {
+        let (db, account) = db();
+        let a = addr("digest@newsletter.example");
+        let folder = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+        db.set_sender_status(account, &a, SenderStatus::Trusted).unwrap();
+        db.set_sender_route(account, &a, Some(folder), true).unwrap();
+
+        db.clear_sender_rule(account, &a).unwrap();
+
+        assert!(db.sender_route(account, &a.canonical).unwrap().is_none());
+        let rules = db.list_rules(account, RuleStatus::Trusted).unwrap();
+        assert!(rules.is_empty());
+    }
+
+    /// Adopting a Gmail label the user already had is the point of the upsert:
+    /// naming a folder "Newsletters" when one exists should reuse it rather
+    /// than fail or make a second one.
+    #[test]
+    fn naming_a_folder_twice_reuses_the_same_row() {
+        let (db, account) = db();
+        let first = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+        let second = db.upsert_folder(account, "Newsletters", "Label_9").unwrap();
+        assert_eq!(first, second);
+        assert_eq!(db.list_folders(account).unwrap().len(), 1);
+        assert_eq!(db.list_folders(account).unwrap()[0].gmail_label_id, "Label_9");
+    }
+
+    /// Deleting a folder must not lose mail. It stays in Gmail under its label,
+    /// and locally it goes back to being ordinary inbox mail rather than
+    /// vanishing into a folder id that no longer resolves.
+    #[test]
+    fn deleting_a_folder_returns_its_mail_to_the_inbox() {
+        let (db, account) = db();
+        let a = addr("digest@newsletter.example");
+        let folder = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+        let msg = format!("msg-{}-500", a.email);
+        db.set_sender_status(account, &a, SenderStatus::Trusted).unwrap();
+        db.set_sender_route(account, &a, Some(folder), false).unwrap();
+        db.set_message_folder(account, &msg, Some(folder)).unwrap();
+        assert_eq!(db.view_count(account, View::Inbox).unwrap(), 0);
+
+        db.delete_folder(account, folder).unwrap();
+
+        assert_eq!(db.view_count(account, View::Inbox).unwrap(), 1);
+        assert!(db.sender_route(account, &a.canonical).unwrap().is_none());
+        assert!(db.list_folders(account).unwrap().is_empty());
+    }
+
+    /// A folder adopted from Gmail holds the mail already carrying its label.
+    ///
+    /// Nothing in this app filed that mail, so it has no `folder_id` — asking
+    /// only about `folder_id` would show every imported folder empty, which is
+    /// the whole of what the user would see on their first sync.
+    #[test]
+    fn an_imported_folder_shows_mail_that_was_already_labelled() {
+        let (db, account) = db();
+        let a = addr("receipts@shop.example");
+        let folder = db.upsert_folder(account, "Receipts", "Label_7").unwrap();
+
+        // Labelled in Gmail long before this app existed.
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+        let msg = format!("msg-{}-500", a.email);
+        db.conn
+            .execute(
+                "UPDATE messages SET label_ids = ?2 WHERE gmail_message_id = ?1",
+                params![msg, r#"["INBOX","Label_7"]"#],
+            )
+            .unwrap();
+
+        assert_eq!(db.view_count(account, View::Folder(folder)).unwrap(), 1);
+        assert_eq!(db.list_folders(account).unwrap()[0].message_count, 1);
+        assert_eq!(db.list_folder_senders(account, folder, 500).unwrap().len(), 1);
+
+        // And it is still in the inbox, because in Gmail it is: labelling mail
+        // does not take it out of the inbox, and pretending otherwise would
+        // empty the user's inbox the moment their labels were imported.
+        assert_eq!(db.view_count(account, View::Inbox).unwrap(), 1);
+    }
+
+    /// Removing a folder has to outlast the next sync, which re-reads every
+    /// label on the mailbox and would otherwise put it straight back.
+    #[test]
+    fn a_removed_folder_stays_removed_when_its_label_is_imported_again() {
+        let (db, account) = db();
+        let folder = db.upsert_folder(account, "Receipts", "Label_7").unwrap();
+        db.delete_folder(account, folder).unwrap();
+        assert!(db.list_folders(account).unwrap().is_empty());
+
+        // What the next sync does.
+        let same = db.upsert_folder(account, "Receipts", "Label_7").unwrap();
+        assert_eq!(same, folder, "the row is reused, not duplicated");
+        assert!(
+            db.list_folders(account).unwrap().is_empty(),
+            "importing must not undo the user's removal"
+        );
+
+        // Naming it again is how you ask for it back.
+        db.show_folder(account, folder).unwrap();
+        assert_eq!(db.list_folders(account).unwrap().len(), 1);
+    }
+
+    /// The rules screen has to say where an allow sends mail, or a sender
+    /// filed into a folder looks identical to one reaching the inbox.
+    #[test]
+    fn an_allow_rule_reports_its_destination() {
+        let (db, account) = db();
+        let filed = addr("digest@newsletter.example");
+        let direct = addr("john@example.com");
+        let folder = db.upsert_folder(account, "Newsletters", "Label_7").unwrap();
+        db.set_sender_status(account, &filed, SenderStatus::Trusted).unwrap();
+        db.set_sender_route(account, &filed, Some(folder), true).unwrap();
+        db.set_sender_status(account, &direct, SenderStatus::Trusted).unwrap();
+
+        let rules = db.list_rules(account, RuleStatus::Trusted).unwrap();
+        let entry = |email: &str| {
+            rules
+                .iter()
+                .find(|r| r.target == email)
+                .unwrap_or_else(|| panic!("no rule for {email}"))
+        };
+
+        let filed_rule = entry(&filed.email);
+        assert_eq!(filed_rule.folder_name.as_deref(), Some("Newsletters"));
+        assert!(filed_rule.mark_read);
+
+        let direct_rule = entry(&direct.email);
+        assert_eq!(direct_rule.folder_name, None, "no folder means the inbox");
+        assert!(!direct_rule.mark_read);
+    }
+
+    // ---- block and delete ----
+
+    /// The flag only bites for a sender who is actually blocked, and it is the
+    /// rule — not the mail — that carries it.
+    #[test]
+    fn auto_delete_applies_only_to_a_blocked_sender() {
+        let (db, account) = db();
+        let a = addr("spam@bad.example");
+
+        db.set_sender_status(account, &a, SenderStatus::Blocked).unwrap();
+        db.set_sender_auto_delete(account, &a, true).unwrap();
+        assert!(db.should_auto_delete(account, &a).unwrap());
+
+        // Letting them back in must stop the binning, whatever the flag says.
+        db.set_sender_status(account, &a, SenderStatus::Trusted).unwrap();
+        assert!(!db.should_auto_delete(account, &a).unwrap());
+    }
+
+    /// A domain block can bin mail for senders who have no rule of their own —
+    /// which is most of them, since a domain block never writes a sender row.
+    #[test]
+    fn a_domain_rule_can_bin_mail_for_senders_with_no_rule_of_their_own() {
+        let (db, account) = db();
+        db.set_domain_rule_with(account, "bad.example", RuleStatus::Blocked, true)
+            .unwrap();
+
+        assert!(db
+            .should_auto_delete(account, &addr("anyone@bad.example"))
+            .unwrap());
+        // Subdomains too, matching how the block itself is evaluated.
+        assert!(db
+            .should_auto_delete(account, &addr("anyone@mail.bad.example"))
+            .unwrap());
+        assert!(!db
+            .should_auto_delete(account, &addr("someone@good.example"))
+            .unwrap());
+    }
+
+    /// §4 rule 4 again: the narrower rule wins. Blocking one address without
+    /// "and delete" has to survive a domain that bins everything, and trusting
+    /// one person at a binned domain must not throw their mail away.
+    #[test]
+    fn a_senders_own_rule_beats_their_domains_auto_delete() {
+        let (db, account) = db();
+        db.set_domain_rule_with(account, "company.example", RuleStatus::Blocked, true)
+            .unwrap();
+
+        let held = addr("noisy@company.example");
+        db.set_sender_status(account, &held, SenderStatus::Blocked).unwrap();
+        assert!(
+            !db.should_auto_delete(account, &held).unwrap(),
+            "blocked, but nobody asked for their mail to be binned"
+        );
+
+        let friend = addr("real@company.example");
+        db.set_sender_status(account, &friend, SenderStatus::Trusted).unwrap();
+        assert!(!db.should_auto_delete(account, &friend).unwrap());
+    }
+
+    /// Trashing is recorded in the cached labels, because that is what every
+    /// view reads. Getting this wrong would leave binned mail listed in the
+    /// inbox until the next full sync.
+    #[test]
+    fn trashing_a_message_takes_it_out_of_the_inbox_and_puts_it_back() {
+        let (db, account) = db();
+        let a = addr("spam@bad.example");
+        record(&db, account, &a.email, "t1", 500, Placement::Inbox);
+        let msg = format!("msg-{}-500", a.email);
+        assert_eq!(db.view_count(account, View::Inbox).unwrap(), 1);
+
+        db.set_message_trashed(account, &msg, true).unwrap();
+        assert_eq!(db.view_count(account, View::Inbox).unwrap(), 0);
+        assert_eq!(db.view_count(account, View::Trash).unwrap(), 1);
+
+        // Undo has to be able to bring it back out.
+        db.set_message_trashed(account, &msg, false).unwrap();
+        assert_eq!(db.view_count(account, View::Trash).unwrap(), 0);
+    }
+
+    /// Clearing the rule clears the binning with it, so a sender returned to
+    /// undecided can't keep having their mail thrown away by a rule that no
+    /// longer appears on any screen.
+    #[test]
+    fn returning_a_sender_to_undecided_stops_deleting_their_mail() {
+        let (db, account) = db();
+        let a = addr("spam@bad.example");
+        db.set_sender_status(account, &a, SenderStatus::Blocked).unwrap();
+        db.set_sender_auto_delete(account, &a, true).unwrap();
+
+        db.clear_sender_rule(account, &a).unwrap();
+
+        assert!(!db.should_auto_delete(account, &a).unwrap());
+        assert!(db.list_rules(account, RuleStatus::Blocked).unwrap().is_empty());
+    }
+
+    /// The Blocked screen has to distinguish a block that holds mail from one
+    /// that bins it — they are different promises.
+    #[test]
+    fn a_block_rule_reports_whether_it_deletes() {
+        let (db, account) = db();
+        let binned = addr("spam@bad.example");
+        let held = addr("noisy@other.example");
+        db.set_sender_status(account, &binned, SenderStatus::Blocked).unwrap();
+        db.set_sender_auto_delete(account, &binned, true).unwrap();
+        db.set_sender_status(account, &held, SenderStatus::Blocked).unwrap();
+        db.set_domain_rule_with(account, "ads.example", RuleStatus::Blocked, true)
+            .unwrap();
+
+        let rules = db.list_rules(account, RuleStatus::Blocked).unwrap();
+        let entry = |target: &str| {
+            rules
+                .iter()
+                .find(|r| r.target == target)
+                .unwrap_or_else(|| panic!("no rule for {target}"))
+        };
+
+        assert!(entry(&binned.email).auto_delete);
+        assert!(!entry(&held.email).auto_delete);
+        assert!(entry("ads.example").auto_delete, "domain rules carry it too");
     }
 
     fn placement_of(db: &Db, gmail_message_id: &str) -> Placement {

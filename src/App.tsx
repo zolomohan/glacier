@@ -4,6 +4,8 @@ import {
   Archive,
   ArchiveX,
   FileEdit,
+  Folder as FolderIcon,
+  FolderPlus,
   Inbox,
   Loader2,
   RefreshCw,
@@ -17,6 +19,7 @@ import {
 import {
   api,
   AccountInfo,
+  Folder,
   RuleEntry,
   Counts,
   GatekeeperMode,
@@ -25,21 +28,32 @@ import {
   MessageSummary,
   SyncProgress,
   View,
+  folderView,
   isTauri,
 } from "@/lib/api";
 import { Nav, NavLink } from "@/components/Nav";
+import { buildFolderTree, visibleFolderRows } from "@/lib/folders";
+import { SidebarFolderSkeleton } from "@/components/ListSkeleton";
 import { MailList } from "@/components/MailList";
 import { MailDisplay } from "@/components/MailDisplay";
 import { GatekeeperQueue } from "@/components/GatekeeperQueue";
 import { GatekeeperDetail } from "@/components/GatekeeperDetail";
 import { AllowedDetail, BlockedDetail, RuleList } from "@/components/RulesView";
+import { FolderDetail, FolderSenderList } from "@/components/FolderView";
 import { AccountSwitcher } from "@/components/AccountSwitcher";
-import { PaneHeader } from "@/components/PaneHeader";
+import {
+  HEADER_ROW,
+  HEADER_TOP,
+  PaneHeader,
+  PaneHeaderShell,
+} from "@/components/PaneHeader";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Toaster } from "@/components/ui/sonner";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ConfirmDialog, confirm } from "@/components/ConfirmDialog";
+import { FolderPickerDialog } from "@/components/FolderPicker";
+import { PromptDialog, promptText } from "@/components/PromptDialog";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -51,6 +65,7 @@ import { cn } from "@/lib/utils";
 
 const LAYOUT_KEY = "who-dis.layout";
 const COLLAPSED_KEY = "who-dis.sidebar-collapsed";
+const FOLDED_KEY = "who-dis.folders-folded";
 const SIDEBAR_DEFAULT = 232;
 const SIDEBAR_MIN = 56;
 const SIDEBAR_MAX = 340;
@@ -64,8 +79,44 @@ function rememberedCollapsed(): boolean {
   return localStorage.getItem(COLLAPSED_KEY) === "true";
 }
 
-/** Blocked is a screen of this app, not a Gmail folder. */
-type Screen = View | "blocked" | "allowed";
+/** Which nested folders were left folded. Folders default to open, so a tree
+    the user has never touched shows everything it has. */
+function rememberedFolded(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FOLDED_KEY);
+    return new Set<string>(raw ? JSON.parse(raw) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Blocked is a screen of this app, not a Gmail folder.
+ *
+ * A user folder is keyed as `folder:<id>` rather than carried as the `{folder}`
+ * object the backend takes, so the sidebar can still compare the current screen
+ * with `===`. `viewOf` converts back at the API boundary.
+ */
+type Screen =
+  | Exclude<View, { folder: number }>
+  | "blocked"
+  | "allowed"
+  | `folder:${number}`;
+
+function folderScreen(id: number): Screen {
+  return `folder:${id}`;
+}
+
+function folderIdOf(screen: Screen): number | null {
+  return typeof screen === "string" && screen.startsWith("folder:")
+    ? Number(screen.slice("folder:".length))
+    : null;
+}
+
+function viewOf(screen: Screen): View {
+  const id = folderIdOf(screen);
+  return id === null ? (screen as View) : folderView(id);
+}
 
 /** The two rule screens, which share a list component and differ only in the
     actions their detail pane offers. */
@@ -103,12 +154,16 @@ export default function App() {
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [switching, setSwitching] = useState(false);
   const [view, setView] = useState<Screen>("inbox");
-  const [messages, setMessages] = useState<MessageSummary[]>([]);
-  const [senders, setSenders] = useState<SenderSummary[]>([]);
-  const [rules, setRules] = useState<RuleEntry[]>([]);
+  // Null until the current screen's first fetch lands. The distinction is the
+  // whole point: [] is an answer ("nobody is knocking"), null is not one yet,
+  // and the screens used to show the empty state for both.
+  const [messages, setMessages] = useState<MessageSummary[] | null>(null);
+  const [senders, setSenders] = useState<SenderSummary[] | null>(null);
+  const [rules, setRules] = useState<RuleEntry[] | null>(null);
   const [ruleSel, setRuleSel] = useState<RuleEntry | null>(null);
   const [senderSel, setSenderSel] = useState<SenderSummary | null>(null);
   const [inboxSenders, setInboxSenders] = useState<SenderSummary[]>([]);
+  const [folders, setFolders] = useState<Folder[] | null>(null);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [selected, setSelected] = useState<MessageSummary | null>(null);
   const [body, setBody] = useState<MessageBody | null>(null);
@@ -119,6 +174,7 @@ export default function App() {
   const [syncingAccounts, setSyncingAccounts] = useState<string[]>([]);
   const [connecting, setConnecting] = useState(false);
   const [collapsed, setCollapsed] = useState(rememberedCollapsed);
+  const [folded, setFolded] = useState(rememberedFolded);
   // Restores every panel's width, not just the sidebar's, and ignores layout
   // changes the user didn't cause — window resizes, and the near-zero widths
   // the group reports while the window is being torn down.
@@ -138,12 +194,37 @@ export default function App() {
   const syncing = !!account && syncingAccounts.includes(account.email);
 
   const isRules = (RULE_SCREENS as readonly string[]).includes(view);
-  const isMail = view !== "gatekeeper" && !isRules;
+  const openFolderId = folderIdOf(view);
+  // A folder is grouped by sender like the queue, not listed message by
+  // message, so it isn't one of the flat mail screens.
+  const isMail = view !== "gatekeeper" && !isRules && openFolderId === null;
+
+  // Only on a change of screen. A refresh after a decision, or a keystroke in
+  // the search box, keeps what is on screen: replacing a list you are reading
+  // with a skeleton every time you type is worse than a stale row for 200ms.
+  useEffect(() => {
+    setMessages(null);
+    setSenders(null);
+    setRules(null);
+    setInboxSenders([]);
+  }, [view]);
 
   const refresh = useCallback(async () => {
     try {
       setCounts(await api.counts());
-      if (view === "gatekeeper") {
+      // Folders come back on every refresh: a decision anywhere can create one
+      // or change what's in it, and a count that lags is worse than no count.
+      setFolders(await api.listFolders());
+      if (openFolderId !== null) {
+        const rows = await api.listFolderSenders(openFolderId);
+        setSenders(rows);
+        // Drop the open sender once their mail has left the folder.
+        setSenderSel((cur) =>
+          cur
+            ? (rows.find((r) => r.sender_email === cur.sender_email) ?? null)
+            : null,
+        );
+      } else if (view === "gatekeeper") {
         const rows = await api.listGatekeeperSenders();
         setSenders(rows);
         // Drop the open sender once it has been ruled on and left the queue.
@@ -173,13 +254,13 @@ export default function App() {
         );
       } else {
         setMessages(
-          await api.listMessages(view as View, { query: search, unreadOnly }),
+          await api.listMessages(viewOf(view), { query: search, unreadOnly }),
         );
       }
     } catch (e) {
       toast.error(String(e));
     }
-  }, [view, search, unreadOnly, isRules]);
+  }, [view, search, unreadOnly, isRules, openFolderId]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -204,9 +285,9 @@ export default function App() {
       setSelected(null);
       setSenderSel(null);
       setRuleSel(null);
-      setMessages([]);
-      setSenders([]);
-      setRules([]);
+      setMessages(null);
+      setSenders(null);
+      setRules(null);
       setInboxSenders([]);
       setSearch("");
       setAccount(next);
@@ -271,7 +352,7 @@ export default function App() {
       if (e.key === "g") return setView("gatekeeper");
       if (e.key === "i") return setView("inbox");
       if (e.key === "Escape") return setSelected(null);
-      if (!isMail || messages.length === 0) return;
+      if (!isMail || !messages?.length) return;
 
       const idx = selected
         ? messages.findIndex(
@@ -297,7 +378,7 @@ export default function App() {
       if (m.is_unread) {
         await api.setRead(m.gmail_message_id, true);
         setMessages((ms) =>
-          ms.map((x) =>
+          (ms ?? []).map((x) =>
             x.gmail_message_id === m.gmail_message_id
               ? { ...x, is_unread: false }
               : x,
@@ -362,12 +443,98 @@ export default function App() {
       variant: view === i.view ? "default" : "ghost",
     }));
 
+  // Gmail nests labels by name — "Work/Receipts" is Receipts inside Work — so
+  // the sidebar reads that back out as a tree rather than listing every path in
+  // full at one level.
+  const folderRows = visibleFolderRows(buildFolderTree(folders ?? []), folded);
+  const folderLinks: NavLink[] = folderRows.map((row) => ({
+    title: row.label,
+    icon: FolderIcon,
+    view: row.folder ? folderScreen(row.folder.id) : `folder-path:${row.path}`,
+    path: row.path,
+    depth: row.depth,
+    expandable: row.hasChildren,
+    expanded: row.expanded,
+    selectable: row.folder !== null,
+    // Unread, not total: a folder exists to be ignored until something in it is
+    // new, and a permanent count of 4,000 receipts is just noise.
+    label: row.unread ? row.unread.toLocaleString() : undefined,
+    variant:
+      row.folder && view === folderScreen(row.folder.id) ? "default" : "ghost",
+  }));
+
+  function toggleFolder(path: string) {
+    setFolded((current) => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }
+
+  /** The folder currently open, once its row has loaded. */
+  const openFolder = folders?.find((f) => f.id === openFolderId) ?? null;
+
+  /** The title of whichever screen is open, including user folders. */
+  const screenTitle = openFolder?.name ?? TITLES[view] ?? "";
+
+  /** Everything selected belongs to the screen being left, so clear it on the
+      way out. Without this a sender picked in the queue would still be open
+      when a folder loads, and its detail pane would render the wrong person. */
+  function leaveScreen() {
+    setSelected(null);
+    setSenderSel(null);
+    setRuleSel(null);
+  }
+
+  async function newFolder() {
+    const name = await promptText({
+      title: "New folder",
+      description:
+        "Created as a label in Gmail, so mail filed here is out of the way on every device.",
+      placeholder: "Receipts",
+      confirmLabel: "Create folder",
+    });
+    if (!name) return;
+    try {
+      const folder = await api.createFolder(name);
+      toast(`Created ${folder.name}`, {
+        description: "Allow a sender into it from the Gatekeeper queue.",
+      });
+      await refresh();
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }
+
+  async function removeFolder(folder: Folder) {
+    const ok = await confirm({
+      title: `Remove the ${folder.name} folder?`,
+      description:
+        `${folder.sender_count.toLocaleString()} sender rule${
+          folder.sender_count === 1 ? "" : "s"
+        } file mail here; they go back to your inbox.\n\n` +
+        "The label and its mail stay in Gmail — nothing is deleted. This only " +
+        "takes it off the sidebar, and making a folder with the same name " +
+        "brings it back.",
+      confirmLabel: "Remove folder",
+      cancelLabel: "Keep it",
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteFolder(folder.id);
+      if (view === folderScreen(folder.id)) setView("inbox");
+      await refresh();
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }
+
   if (!isTauri()) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
-        <h1 className="text-[17px] font-semibold tracking-tight">
-          Open the app window
-        </h1>
+        <h1 className="text-[19px] font-semibold">Open the app window</h1>
         <p className="text-muted-foreground max-w-[46ch] text-[13px] leading-relaxed">
           This page is being served to a browser, where who-dis can't reach
           Gmail or the local database. Run <code>yarn tauri dev</code> and use
@@ -388,9 +555,7 @@ export default function App() {
             <ShieldQuestion className="text-primary size-6" strokeWidth={2} />
           </div>
           <div className="space-y-2">
-            <h1 className="text-[26px] leading-none font-semibold tracking-[-0.03em]">
-              who-dis
-            </h1>
+            <h1 className="text-[30px] leading-none font-semibold">who-dis</h1>
             <p className="text-muted-foreground max-w-[30ch] text-[13.5px] leading-relaxed">
               People you know get through.
               <br />
@@ -441,12 +606,15 @@ export default function App() {
             collapsed && "min-w-[56px] transition-all duration-300",
           )}
         >
-          {/* Clears the overlaid traffic lights, since the OS title bar is hidden. */}
-          <div data-tauri-drag-region className="h-[38px] shrink-0" />
+          {/* Clears the overlaid traffic lights, since the OS title bar is
+              hidden. Shares its height with every other pane's header so the
+              divider below runs unbroken across all three columns. */}
+          <div data-tauri-drag-region className={cn(HEADER_TOP, "shrink-0")} />
 
           <div
             className={cn(
-              "flex h-[52px] shrink-0 items-center",
+              HEADER_ROW,
+              "flex shrink-0 items-center",
               collapsed ? "px-1" : "px-2",
             )}
           >
@@ -467,7 +635,7 @@ export default function App() {
             isCollapsed={collapsed}
             onSelect={(v) => {
               setView(v as Screen);
-              setSelected(null);
+              leaveScreen();
             }}
           />
           <Separator />
@@ -476,9 +644,62 @@ export default function App() {
             isCollapsed={collapsed}
             onSelect={(v) => {
               setView(v as Screen);
-              setSelected(null);
+              leaveScreen();
             }}
           />
+
+          {/* The user's own folders. Kept below the rule screens because they
+              are a consequence of a rule, not a place mail arrives on its own —
+              and scrollable, since there is no limit on how many there are. */}
+          <Separator />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {!collapsed && (
+              <div className="flex items-center justify-between px-4 pt-3 pb-1">
+                <span className="caption">Folders</span>
+                <button
+                  onClick={() => void newFolder()}
+                  title="New folder"
+                  className="text-muted-foreground hover:text-foreground hover:bg-secondary -mr-1 grid size-6 place-items-center rounded transition-colors"
+                >
+                  <FolderPlus className="size-3.5" />
+                </button>
+              </div>
+            )}
+            {folders === null ? (
+              !collapsed && <SidebarFolderSkeleton />
+            ) : folders.length > 0 ? (
+              <Nav
+                links={folderLinks}
+                isCollapsed={collapsed}
+                onSelect={(v) => {
+                  setView(v as Screen);
+                  leaveScreen();
+                }}
+                onRemove={(v) => {
+                  const folder = folders?.find((f) => folderScreen(f.id) === v);
+                  if (folder) void removeFolder(folder);
+                }}
+                onToggle={toggleFolder}
+              />
+            ) : (
+              !collapsed && (
+                <p className="text-subtle px-4 pt-1 pb-2 text-[11px] leading-snug">
+                  Allow a sender to a folder and it appears here.
+                </p>
+              )
+            )}
+            {collapsed && (
+              <div className="flex justify-center py-2">
+                <button
+                  onClick={() => void newFolder()}
+                  title="New folder"
+                  className="text-muted-foreground hover:text-foreground hover:bg-secondary grid size-9 place-items-center rounded-md transition-colors"
+                >
+                  <FolderPlus className="size-4" />
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Pinned to the bottom: sync is a background chore, not a
               destination, so it shouldn't sit among the places you navigate to.
@@ -521,6 +742,15 @@ export default function App() {
               }}
               onDecided={refresh}
             />
+          ) : openFolderId !== null ? (
+            openFolder && (
+              <FolderSenderList
+                folder={openFolder}
+                senders={senders}
+                selected={senderSel?.sender_email ?? null}
+                onSelect={setSenderSel}
+              />
+            )
           ) : isRules ? (
             <RuleList
               side={view === "allowed" ? "allowed" : "blocked"}
@@ -544,15 +774,17 @@ export default function App() {
               className="flex h-full flex-col gap-0"
             >
               <PaneHeader
-                title={TITLES[view]}
+                title={screenTitle}
                 subtitle={
-                  <>
-                    <span className="tnum">
-                      {messages.length.toLocaleString()}
-                    </span>{" "}
-                    {messages.length === 1 ? "message" : "messages"}
-                    {search && " matching"}
-                  </>
+                  messages && (
+                    <>
+                      <span className="tnum">
+                        {messages.length.toLocaleString()}
+                      </span>{" "}
+                      {messages.length === 1 ? "message" : "messages"}
+                      {search && " matching"}
+                    </>
+                  )
                 }
                 actions={
                   <TabsList>
@@ -609,6 +841,18 @@ export default function App() {
             ) : (
               <Placeholder text="Pick a sender to see what they've been sending." />
             )
+          ) : openFolderId !== null ? (
+            openFolder && senderSel ? (
+              <FolderDetail
+                folder={openFolder}
+                sender={senderSel}
+                onChanged={refresh}
+              />
+            ) : (
+              <Placeholder
+                text={`Pick a sender to read what's collected in ${openFolder?.name ?? "this folder"}.`}
+              />
+            )
           ) : (
             <MailDisplay
               message={selected}
@@ -621,6 +865,8 @@ export default function App() {
       </ResizablePanelGroup>
       <Toaster position="bottom-center" />
       <ConfirmDialog />
+      <PromptDialog />
+      <FolderPickerDialog onFoldersChanged={refresh} />
     </>
   );
 }
@@ -628,7 +874,10 @@ export default function App() {
 function Placeholder({ text }: { text: string }) {
   return (
     <div className="flex h-full flex-col">
-      <div data-tauri-drag-region className="h-[52px] shrink-0" />
+      {/* Empty, but it still carries the header shell: the divider is what ties
+          the three columns together, and it shouldn't stop at the last pane
+          just because there's nothing selected yet. */}
+      <PaneHeaderShell />
       <div className="text-muted-foreground flex flex-1 items-center justify-center p-8 text-center text-sm">
         {text}
       </div>

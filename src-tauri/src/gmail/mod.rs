@@ -178,6 +178,23 @@ pub struct Profile {
 pub struct Label {
     pub id: String,
     pub name: String,
+    /// "user" for labels the user made, "system" for INBOX, SPAM, CATEGORY_*
+    /// and the rest. Absent on a freshly created label's response, which is
+    /// always a user one.
+    #[serde(rename = "type", default = "user_label")]
+    pub label_type: String,
+}
+
+fn user_label() -> String {
+    "user".to_string()
+}
+
+impl Label {
+    /// Whether this is one of the user's own labels, and not the one this app
+    /// puts on held mail — that is machinery, not a folder they made.
+    pub fn is_user_folder(&self) -> bool {
+        self.label_type == "user" && self.name != GATEKEEPER_LABEL
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -341,16 +358,32 @@ impl GmailClient {
 
     /// Finds the Gatekeeper label, creating it on first run.
     pub async fn ensure_gatekeeper_label(&self) -> Result<String> {
+        self.ensure_label(GATEKEEPER_LABEL).await
+    }
+
+    /// Finds a label by name, creating it if Gmail doesn't have one.
+    ///
+    /// Adopting an existing label rather than erroring matters for user folders:
+    /// someone who already files mail under "Newsletters" in Gmail should get
+    /// that label back when they name a folder the same thing, not a duplicate
+    /// or a refusal.
+    pub async fn ensure_label(&self, name: &str) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("a folder needs a name");
+        }
+        // Gmail matches label names case-sensitively for creation but rejects
+        // one that differs only in case, so compare the same way it does.
         if let Some(existing) = self
             .labels()
             .await?
             .into_iter()
-            .find(|l| l.name == GATEKEEPER_LABEL)
+            .find(|l| l.name.eq_ignore_ascii_case(name))
         {
             return Ok(existing.id);
         }
         let body = serde_json::json!({
-            "name": GATEKEEPER_LABEL,
+            "name": name,
             "labelListVisibility": "labelShow",
             "messageListVisibility": "show",
         });
@@ -467,6 +500,52 @@ impl GmailClient {
     pub async fn untrash(&self, id: &str) -> Result<()> {
         self.send(|http| http.post(format!("{API_BASE}/messages/{id}/untrash")))
             .await?;
+        Ok(())
+    }
+
+    /// Moves many messages to Trash, or brings them back, taking `also_remove`
+    /// off them on the way.
+    ///
+    /// `batchModify` handles TRASH as an ordinary system label, which turns what
+    /// would be one request per message into one per thousand — auto-deleting a
+    /// blocked sender can touch hundreds at once. If Gmail refuses the label,
+    /// this falls back to the dedicated per-message endpoints rather than
+    /// reporting a block that silently didn't delete anything; the tidying in
+    /// `also_remove` is attempted separately so a failed relabel can't stop the
+    /// mail actually going in the bin.
+    pub async fn batch_trash(
+        &self,
+        ids: &[String],
+        trashed: bool,
+        also_remove: &[&str],
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut remove: Vec<&str> = also_remove.to_vec();
+        let add: &[&str] = if trashed {
+            remove.push(label::INBOX);
+            &[label::TRASH]
+        } else {
+            remove.push(label::TRASH);
+            &[]
+        };
+
+        let Err(e) = self.batch_modify(ids, add, &remove).await else {
+            return Ok(());
+        };
+        tracing::warn!("batchModify would not move mail to Trash ({e:#}); using per-message calls");
+        for id in ids {
+            if trashed {
+                self.trash(id).await?;
+            } else {
+                self.untrash(id).await?;
+            }
+        }
+        // Best effort, and only after the mail is where it belongs.
+        if !also_remove.is_empty() {
+            let _ = self.batch_modify(ids, &[], also_remove).await;
+        }
         Ok(())
     }
 

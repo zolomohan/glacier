@@ -1,25 +1,37 @@
-import { MessageSummary, explainReason, relativeTime } from "@/lib/api";
+import { MessageSummary, relativeTime } from "@/lib/api";
+import { MailListSkeleton } from "@/components/ListSkeleton";
 import { SenderAvatar } from "@/components/SenderAvatar";
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 /**
- * The middle column, in the shadcn Mail idiom: each message is a bordered card
- * rather than a flush row, with a two-line clamped preview and a badge strip.
+ * The middle column: one flush row per message, divided by hairlines — the same
+ * list idiom as the queue and the folders, so moving between screens doesn't
+ * change what a list looks like. Cards gave every message a frame and a shadow
+ * budget it hadn't earned.
  *
- * The badges in the original are decorative tags on fixture data. Ours carry
- * the trust state instead, which is the one piece of metadata this client has
- * that Gmail doesn't.
+ * Sender and subject, and nothing else of the mail. A preview line is the
+ * sender writing copy for your list; who wrote and what they called it is what
+ * you actually choose on.
+ *
+ * Not the trust state either, though it is the one piece of metadata this
+ * client has that Gmail doesn't. Why a message reached the inbox is a question
+ * you ask about one message, and it was answering it forty times down a column
+ * nobody was reading — "known sender" set under mail you already recognise is a
+ * label on the obvious. The reading pane still says it, on the message it is
+ * about; see MessageReader and MailDisplay.
  */
 export function MailList({
   messages,
   selected,
   onSelect,
 }: {
-  messages: MessageSummary[];
+  /** Null while the first fetch for this screen is in flight. */
+  messages: MessageSummary[] | null;
   selected: string | null;
   onSelect: (m: MessageSummary) => void;
 }) {
+  if (messages === null) return <MailListSkeleton />;
+
   if (messages.length === 0) {
     return (
       <div className="text-muted-foreground flex h-full items-center justify-center px-8 text-center text-[13px]">
@@ -29,104 +41,59 @@ export function MailList({
   }
 
   return (
-    <div className="flex flex-col gap-2 p-4 pt-0">
+    <ul>
       {messages.map((m) => {
         const isSelected = selected === m.gmail_message_id;
         return (
-          <button
-            key={m.gmail_message_id}
-            onClick={() => onSelect(m)}
-            className={cn(
-              "hover:bg-accent/60 flex flex-col items-start gap-2 rounded-lg border p-3 text-left text-sm transition-all",
-              isSelected && "bg-accent border-border-strong",
-            )}
-          >
-            <div className="flex w-full flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <SenderAvatar
-                  name={m.sender_name}
-                  email={m.sender_email}
-                  domain={m.sender_domain}
-                  size="sm"
-                />
-                <div className="flex items-center gap-2">
-                  <span className="line-clamp-1 font-semibold">
+          <li key={m.gmail_message_id}>
+            <button
+              onClick={() => onSelect(m)}
+              className={cn(
+                "border-border/70 relative flex w-full gap-3 border-b px-4 py-3.5 text-left transition-colors",
+                isSelected ? "bg-accent" : "hover:bg-surface/70",
+              )}
+            >
+              {isSelected && (
+                <span className="bg-primary absolute inset-y-2 left-0 w-[3px] rounded-r-full" />
+              )}
+              <SenderAvatar
+                name={m.sender_name}
+                email={m.sender_email}
+                domain={m.sender_domain}
+                size="sm"
+              />
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline gap-2">
+                  <span className="truncate text-[13.5px] leading-tight font-semibold">
                     {m.sender_name ?? m.sender_email}
                   </span>
                   {m.is_unread && (
-                    <span className="bg-primary flex size-2 shrink-0 rounded-full" />
+                    <span className="bg-primary size-2 shrink-0 self-center rounded-full" />
                   )}
+                  <span
+                    className={cn(
+                      "ml-auto shrink-0 text-[11.5px] whitespace-nowrap",
+                      isSelected ? "text-muted-foreground" : "text-subtle",
+                    )}
+                  >
+                    {relativeTime(m.received_at)}
+                  </span>
                 </div>
-                <span
+
+                <div
                   className={cn(
-                    "ml-auto shrink-0 text-xs",
-                    isSelected ? "text-foreground" : "text-muted-foreground",
+                    "mt-1 truncate text-[12.5px] leading-snug",
+                    m.is_unread ? "font-medium" : "text-muted-foreground",
                   )}
                 >
-                  {relativeTime(m.received_at)}
-                </span>
+                  {m.subject ?? "(no subject)"}
+                </div>
               </div>
-              <div className="line-clamp-1 text-xs font-medium">
-                {m.subject ?? "(no subject)"}
-              </div>
-            </div>
-
-            <div className="text-muted-foreground line-clamp-2 text-xs">
-              {m.snippet}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <TrustBadge message={m} />
-            </div>
-          </button>
+            </button>
+          </li>
         );
       })}
-    </div>
-  );
-}
-
-/** §10, as a badge: why this message is where it is. */
-function TrustBadge({ message }: { message: MessageSummary }) {
-  const reason = message.reason;
-  // Settled senders get a filled chip, undecided ones an outline. Without hue
-  // to lean on, the distinction has to come from the shape of the badge.
-  const trusted =
-    reason === "user_sent_to" ||
-    reason === "sender_rule" ||
-    reason === "thread_accepted" ||
-    (!!reason && typeof reason === "object" && "domain_rule" in reason);
-
-  const label =
-    reason === "user_sent_to"
-      ? "you wrote first"
-      : reason === "seen_before"
-        ? "known sender"
-        : reason === "thread_accepted"
-          ? "your conversation"
-          : reason === "first_contact"
-            ? "first contact"
-            : reason === "sender_rule"
-              ? "allowed"
-              : reason === "own_address"
-                ? "from you"
-                : reason &&
-                    typeof reason === "object" &&
-                    "domain_rule" in reason
-                  ? `@${reason.domain_rule.domain}`
-                  : null;
-
-  if (!label) return null;
-
-  return (
-    <Badge
-      variant={trusted ? "secondary" : "outline"}
-      className={cn(
-        "text-[10.5px] font-medium",
-        !trusted && "text-muted-foreground border-dashed",
-      )}
-      title={explainReason(reason, message.sender_email) ?? undefined}
-    >
-      {label}
-    </Badge>
+    </ul>
   );
 }

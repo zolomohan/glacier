@@ -61,7 +61,7 @@ export function MessageReader({
           in an iframe, which cannot size itself inside an auto-height column —
           it needs a parent with a real height to fill. */}
       <div className="shrink-0 px-6 pt-1 pb-4">
-        <h1 className="selectable text-[19px] leading-[1.25] font-semibold tracking-[-0.022em] text-balance">
+        <h1 className="selectable text-[21px] leading-[1.25] font-semibold text-balance">
           {message.subject ?? "(no subject)"}
         </h1>
 

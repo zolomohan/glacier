@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
 use crate::auth::AuthClient;
-use crate::db::{Db, MessageSummary, RuleEntry, SenderSummary, View};
+use crate::db::{Db, Folder, MessageSummary, RuleEntry, SenderSummary, View};
 use crate::gmail::{label, GmailClient, GATEKEEPER_LABEL};
 use crate::model::{Address, GatekeeperMode, Placement, RuleStatus, SenderStatus};
 use crate::sync::{Progress, SyncEngine, SyncReport};
@@ -437,6 +437,24 @@ pub async fn list_inbox_senders(
     }
 }
 
+/// What's in one folder, grouped by sender the way the queue is.
+#[tauri::command]
+pub async fn list_folder_senders(
+    state: tauri::State<'_, AppState>,
+    folder_id: i64,
+    limit: Option<i64>,
+) -> CmdResult<Vec<SenderSummary>> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let db = state.db.lock().unwrap();
+    match db.list_folder_senders(session.account_id, folder_id, limit.unwrap_or(500)) {
+        Ok(rows) => Ok(rows),
+        Err(e) => fail(e),
+    }
+}
+
 /// Everyone the user has blocked, senders and domains alike.
 #[tauri::command]
 pub async fn list_blocked(state: tauri::State<'_, AppState>) -> CmdResult<Vec<RuleEntry>> {
@@ -521,7 +539,7 @@ pub async fn unblock(
     } else {
         target
     };
-    decide(state, decision, &email, false).await
+    decide(state, decision, &email, false, Destination::inbox()).await
 }
 
 /// A message body in whichever forms the sender provided.
@@ -610,28 +628,66 @@ pub async fn preview_block(
     }
 }
 
+/// Allows a sender, optionally into a folder rather than the inbox.
+///
+/// `folder_id` of `None` is the plain "Allow to Inbox". With a folder, their
+/// waiting mail and everything they send from now on is filed there instead,
+/// and `mark_read` decides whether it arrives already read.
 #[tauri::command]
 pub async fn allow_sender(
     state: tauri::State<'_, AppState>,
     email: String,
+    folder_id: Option<i64>,
+    mark_read: Option<bool>,
 ) -> CmdResult<usize> {
-    decide(state, Decision::AllowSender, &email, false).await
+    decide(
+        state,
+        Decision::AllowSender,
+        &email,
+        false,
+        Destination {
+            folder_id,
+            mark_read: mark_read.unwrap_or(false),
+            auto_delete: false,
+        },
+    )
+    .await
 }
 
 /// `sweep_inbox` pulls already-delivered mail back out too. The UI asks first
 /// whenever `preview_block` reports anything in the inbox.
+///
+/// `auto_delete` sends their mail to Trash rather than holding it — this one
+/// and everything they send from now on. Trash, not oblivion: Gmail keeps it
+/// for 30 days, and §5 reserves permanent deletion for the one action the user
+/// confirms by hand.
 #[tauri::command]
 pub async fn block_sender(
     state: tauri::State<'_, AppState>,
     email: String,
     sweep_inbox: Option<bool>,
+    auto_delete: Option<bool>,
 ) -> CmdResult<usize> {
-    decide(state, Decision::BlockSender, &email, sweep_inbox.unwrap_or(false)).await
+    let auto_delete = auto_delete.unwrap_or(false);
+    decide(
+        state,
+        Decision::BlockSender,
+        &email,
+        // Deleting future mail while leaving the delivered mail sitting in the
+        // inbox isn't a coherent answer to "get rid of them".
+        sweep_inbox.unwrap_or(false) || auto_delete,
+        Destination {
+            folder_id: None,
+            mark_read: false,
+            auto_delete,
+        },
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn allow_domain(state: tauri::State<'_, AppState>, email: String) -> CmdResult<usize> {
-    decide(state, Decision::AllowDomain, &email, false).await
+    decide(state, Decision::AllowDomain, &email, false, Destination::inbox()).await
 }
 
 #[tauri::command]
@@ -639,8 +695,21 @@ pub async fn block_domain(
     state: tauri::State<'_, AppState>,
     email: String,
     sweep_inbox: Option<bool>,
+    auto_delete: Option<bool>,
 ) -> CmdResult<usize> {
-    decide(state, Decision::BlockDomain, &email, sweep_inbox.unwrap_or(false)).await
+    let auto_delete = auto_delete.unwrap_or(false);
+    decide(
+        state,
+        Decision::BlockDomain,
+        &email,
+        sweep_inbox.unwrap_or(false) || auto_delete,
+        Destination {
+            folder_id: None,
+            mark_read: false,
+            auto_delete,
+        },
+    )
+    .await
 }
 
 /// Returns a sender or domain to undecided (§10 — trust should be revisable).
@@ -666,6 +735,82 @@ pub async fn clear_rule(
     result.or_else(fail)
 }
 
+// ---- folders ----
+
+/// The folders the user has made, with what is in each.
+#[tauri::command]
+pub async fn list_folders(state: tauri::State<'_, AppState>) -> CmdResult<Vec<Folder>> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let db = state.db.lock().unwrap();
+    db.list_folders(session.account_id).or_else(fail)
+}
+
+/// Creates a folder, which means creating the Gmail label behind it.
+///
+/// The label comes first: a folder that only exists locally would file mail
+/// nowhere the user could find it on their phone, and Gmail is where the mail
+/// actually lives (§6).
+#[tauri::command]
+pub async fn create_folder(
+    state: tauri::State<'_, AppState>,
+    name: String,
+) -> CmdResult<Folder> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Give the folder a name.".into());
+    }
+    if name.eq_ignore_ascii_case(GATEKEEPER_LABEL) {
+        return Err(format!(
+            "\"{GATEKEEPER_LABEL}\" is the label this app uses for held mail. Pick another name."
+        ));
+    }
+
+    let label_id = match session.gmail.ensure_label(&name).await {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+
+    let db = state.db.lock().unwrap();
+    let folder_id = match db.upsert_folder(session.account_id, &name, &label_id) {
+        Ok(id) => id,
+        Err(e) => return fail(e),
+    };
+    // Naming a folder you had previously removed asks for it back.
+    if let Err(e) = db.show_folder(session.account_id, folder_id) {
+        return fail(e);
+    }
+    match db.list_folders(session.account_id) {
+        Ok(folders) => folders
+            .into_iter()
+            .find(|f| f.name == name)
+            .ok_or_else(|| "The folder was created but couldn't be read back.".to_string()),
+        Err(e) => fail(e),
+    }
+}
+
+/// Forgets a folder without touching Gmail.
+///
+/// The label and the mail under it stay exactly where they are — this app made
+/// the label, but deleting it would take the user's own filing with it. Senders
+/// pointed here go back to landing in the inbox, and the mail already filed
+/// shows up in the inbox list again rather than disappearing.
+#[tauri::command]
+pub async fn delete_folder(state: tauri::State<'_, AppState>, folder_id: i64) -> CmdResult<()> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let db = state.db.lock().unwrap();
+    db.delete_folder(session.account_id, folder_id).or_else(fail)
+}
+
 /// Undoes the decision just made: drops the rule *and* puts the mail back.
 ///
 /// `clear_rule` deliberately leaves mail where it is — a rule and the filing it
@@ -688,9 +833,17 @@ pub async fn undo_decision(
         return Err(format!("{email} isn't an address we can make a rule for"));
     };
 
-    let moved = {
+    let (moved, was_binned) = {
         let db = state.db.lock().unwrap();
         let id = session.account_id;
+        // Read before clearing: the rule carries whether it binned their mail,
+        // and clearing it takes that answer with it. Only mail *this* decision
+        // trashed comes back, so undoing an ordinary block can't resurrect
+        // something the user threw away by hand.
+        let was_binned = match db.should_auto_delete(id, &address) {
+            Ok(binned) => binned,
+            Err(e) => return fail(e),
+        };
         let cleared = if whole_domain {
             db.clear_domain_rule(id, &address.domain)
         } else {
@@ -700,7 +853,7 @@ pub async fn undo_decision(
             return fail(e);
         }
         match db.moved_by_decision(id, &address, whole_domain) {
-            Ok(rows) => rows,
+            Ok(rows) => (rows, was_binned),
             Err(e) => return fail(e),
         }
     };
@@ -723,19 +876,44 @@ pub async fn undo_decision(
         Err(e) => return fail(e),
     };
 
+    // Undoing an allow-to-folder has to take the folder's label back off, or the
+    // mail would sit in the queue and in the folder at once.
+    let filed_under = {
+        let db = state.db.lock().unwrap();
+        let all: Vec<String> = moved.iter().map(|(id, _)| id.clone()).collect();
+        match db.folders_of_messages(session.account_id, &all) {
+            Ok(labels) => labels,
+            Err(e) => return fail(e),
+        }
+    };
+
+    // A block that binned their mail has to lift it out of the Trash first,
+    // otherwise "undo" would leave every message sitting there waiting to be
+    // purged in 30 days while the app reported it restored.
+    if was_binned {
+        let all: Vec<String> = moved.iter().map(|(id, _)| id.clone()).collect();
+        if let Err(e) = session.gmail.batch_trash(&all, false, &[]).await {
+            return fail(e);
+        }
+    }
+
     if !to_inbox.is_empty() {
+        let mut remove: Vec<&str> = vec![&gatekeeper_label];
+        remove.extend(filed_under.iter().map(String::as_str));
         let result = session
             .gmail
-            .batch_modify(&ids(&to_inbox), &[label::INBOX], &[&gatekeeper_label])
+            .batch_modify(&ids(&to_inbox), &[label::INBOX], &remove)
             .await;
         if let Err(e) = result {
             return fail(e);
         }
     }
     if !to_queue.is_empty() {
+        let mut remove: Vec<&str> = vec![label::INBOX];
+        remove.extend(filed_under.iter().map(String::as_str));
         let result = session
             .gmail
-            .batch_modify(&ids(&to_queue), &[&gatekeeper_label], &[label::INBOX])
+            .batch_modify(&ids(&to_queue), &[&gatekeeper_label], &remove)
             .await;
         if let Err(e) = result {
             return fail(e);
@@ -746,6 +924,10 @@ pub async fn undo_decision(
         let db = state.db.lock().unwrap();
         for (id, placement) in &moved {
             let _ = db.restore_placement(session.account_id, id, *placement);
+            let _ = db.set_message_folder(session.account_id, id, None);
+            if was_binned {
+                let _ = db.set_message_trashed(session.account_id, id, false);
+            }
         }
     }
 
@@ -760,16 +942,40 @@ enum Decision {
     BlockDomain,
 }
 
+/// Where a decision should put the sender's mail: which folder an allow files
+/// it into, or whether a block bins it outright.
+#[derive(Clone, Copy)]
+struct Destination {
+    /// `None` is the inbox. Allows only.
+    folder_id: Option<i64>,
+    mark_read: bool,
+    /// Blocks only: send it to Trash instead of holding it.
+    auto_delete: bool,
+}
+
+impl Destination {
+    fn inbox() -> Destination {
+        Destination {
+            folder_id: None,
+            mark_read: false,
+            auto_delete: false,
+        }
+    }
+}
+
 /// Applies a queue decision and re-files everything it affects.
 ///
 /// The point of allowing a sender is that their *waiting* mail appears, not
 /// just their future mail — so this moves the already-gated messages back into
-/// the inbox in Gmail as well as locally.
+/// the inbox in Gmail as well as locally. When the allow names a folder, the
+/// same mail goes there instead: the message is still let through, it just
+/// lands somewhere quieter.
 async fn decide(
     state: tauri::State<'_, AppState>,
     decision: Decision,
     email: &str,
     sweep_inbox: bool,
+    destination: Destination,
 ) -> CmdResult<usize> {
     let session = match state.session().await {
         Ok(s) => s,
@@ -779,20 +985,76 @@ async fn decide(
         return Err(format!("{email} isn't an address we can make a rule for"));
     };
 
+    // Resolve the destination folder before anything is written, so naming a
+    // folder that has since been deleted fails without half-applying the rule.
+    let folder = match destination.folder_id {
+        Some(fid) => {
+            let found = { state.db.lock().unwrap().folder(session.account_id, fid) };
+            match found {
+                Ok(Some((name, label_id))) => Some((fid, name, label_id)),
+                Ok(None) => return Err("That folder no longer exists.".into()),
+                Err(e) => return fail(e),
+            }
+        }
+        None => None,
+    };
+
+    // Whatever folder they were routed to *before* this decision. Its label has
+    // to come off the messages we move, or a sender re-pointed at a new folder
+    // would end up filed under both.
+    let previous_route = {
+        let db = state.db.lock().unwrap();
+        match db.sender_route(session.account_id, &address.canonical) {
+            Ok(route) => route,
+            Err(e) => return fail(e),
+        }
+    };
+
+    // And whether the rule being replaced was binning their mail. Read now,
+    // because writing the new rule is what erases the answer — and letting
+    // someone back in has to fetch their mail out of the Trash first, or the
+    // allow would apply to messages queued for deletion in 30 days.
+    let previously_binned = {
+        let db = state.db.lock().unwrap();
+        match db.should_auto_delete(session.account_id, &address) {
+            Ok(binned) => binned,
+            Err(e) => return fail(e),
+        }
+    };
+
     let affected: Vec<String> = {
         let db = state.db.lock().unwrap();
         let id = session.account_id;
         let result = match decision {
             Decision::AllowSender => db
                 .set_sender_status(id, &address, SenderStatus::Trusted)
-                .map(|_| ()),
+                .map(|_| ())
+                .and_then(|()| {
+                    db.set_sender_route(
+                        id,
+                        &address,
+                        folder.as_ref().map(|(fid, _, _)| *fid),
+                        destination.mark_read,
+                    )
+                }),
+            // A block clears the routing with it: the rule that filed their
+            // mail is the one being replaced.
             Decision::BlockSender => db
                 .set_sender_status(id, &address, SenderStatus::Blocked)
-                .map(|_| ()),
+                .map(|_| ())
+                .and_then(|()| db.set_sender_route(id, &address, None, false))
+                .and_then(|()| {
+                    db.set_sender_auto_delete(id, &address, destination.auto_delete)
+                }),
             // Domain rules are stored on the registrable domain, so allowing
             // a brand covers every subdomain it sends from.
             Decision::AllowDomain => db.set_domain_rule(id, &address.domain, RuleStatus::Trusted),
-            Decision::BlockDomain => db.set_domain_rule(id, &address.domain, RuleStatus::Blocked),
+            Decision::BlockDomain => db.set_domain_rule_with(
+                id,
+                &address.domain,
+                RuleStatus::Blocked,
+                destination.auto_delete,
+            ),
         };
         if let Err(e) = result {
             return fail(e);
@@ -813,18 +1075,63 @@ async fn decide(
         Err(e) => return fail(e),
     };
 
-    let result = if allowing {
-        session
-            .gmail
-            .batch_modify(&affected, &[label::INBOX], &[&gatekeeper_label])
-            .await
+    let mut add: Vec<&str> = Vec::new();
+    let mut remove: Vec<&str> = Vec::new();
+    if allowing {
+        match &folder {
+            // Filed rather than delivered: the folder's label goes on and INBOX
+            // deliberately does not, which is what keeps it out of the inbox on
+            // every device rather than only in this app.
+            Some((_, _, label_id)) => {
+                add.push(label_id);
+                remove.push(label::INBOX);
+            }
+            None => add.push(label::INBOX),
+        }
+        remove.push(&gatekeeper_label);
+        if destination.mark_read {
+            remove.push(label::UNREAD);
+        }
+    } else if destination.auto_delete {
+        // Binned rather than held, so no Gatekeeper label goes on and any it
+        // already carries comes off: mail in the Trash needs no queue, and
+        // labelling it would leave it listed as though still kept for review.
+        // `batch_trash` supplies TRASH and the INBOX removal itself.
+        remove.push(&gatekeeper_label);
     } else {
-        session
-            .gmail
-            .batch_modify(&affected, &[&gatekeeper_label], &[label::INBOX])
-            .await
+        add.push(&gatekeeper_label);
+        remove.push(label::INBOX);
+    }
+    // Old folder label off, unless the decision is putting it right back on.
+    if let Some(route) = &previous_route {
+        let keeping = folder
+            .as_ref()
+            .is_some_and(|(_, _, label_id)| *label_id == route.gmail_label_id);
+        if !keeping {
+            remove.push(&route.gmail_label_id);
+        }
+    }
+
+    // Out of the Trash before anything else: Gmail ignores an added INBOX label
+    // on a trashed message, so an allow would otherwise report success and
+    // leave the mail exactly where the block put it.
+    let unbinning = allowing && previously_binned;
+    if unbinning {
+        if let Err(e) = session.gmail.batch_trash(&affected, false, &[]).await {
+            return fail(e);
+        }
+    }
+
+    let binning = destination.auto_delete && !allowing;
+    let written = if binning {
+        // Goes through `batch_trash` for its fallback: if Gmail won't take
+        // TRASH as an ordinary label, a block that quietly deleted nothing
+        // would be the worst possible outcome.
+        session.gmail.batch_trash(&affected, true, &remove).await
+    } else {
+        session.gmail.batch_modify(&affected, &add, &remove).await
     };
-    if let Err(e) = result {
+    if let Err(e) = written {
         return fail(e);
     }
 
@@ -835,17 +1142,29 @@ async fn decide(
         } else {
             Placement::Blocked
         };
+        let folder_id = folder.as_ref().map(|(fid, _, _)| *fid);
         for id in &affected {
             let _ = db.move_by_decision(session.account_id, id, placement);
+            // Blocked mail leaves its folder too, so it is found in one place.
+            let _ = db.set_message_folder(session.account_id, id, if allowing { folder_id } else { None });
+            if allowing && destination.mark_read {
+                let _ = db.mark_message_read(session.account_id, id);
+            }
+            if binning || unbinning {
+                let _ = db.set_message_trashed(session.account_id, id, binning);
+            }
         }
         let _ = db.record_decision(
             session.account_id,
             None,
             None,
             match decision {
+                Decision::AllowSender if folder.is_some() => "allow_sender_to_folder",
                 Decision::AllowSender => "allow_sender",
+                Decision::BlockSender if binning => "block_sender_and_delete",
                 Decision::BlockSender => "block_sender",
                 Decision::AllowDomain => "allow_domain",
+                Decision::BlockDomain if binning => "block_domain_and_delete",
                 Decision::BlockDomain => "block_domain",
             },
         );
@@ -1051,8 +1370,21 @@ pub async fn reply(
         let _ = db.accept_thread(id, &original.thread_id);
     }
 
-    // Anything of theirs still waiting in the queue belongs in the inbox now.
-    let _ = decide(state, Decision::AllowSender, &to.email, false).await;
+    // Anything of theirs still waiting in the queue belongs in the inbox now —
+    // or in their folder, if replying to someone the user had already chosen to
+    // file away. Trusting them harder shouldn't quietly undo that choice.
+    let destination = {
+        let db = state.db.lock().unwrap();
+        match db.sender_route(session.account_id, &to.canonical) {
+            Ok(Some(route)) => Destination {
+                folder_id: Some(route.folder_id),
+                mark_read: route.mark_read,
+                auto_delete: false,
+            },
+            _ => Destination::inbox(),
+        }
+    };
+    let _ = decide(state, Decision::AllowSender, &to.email, false, destination).await;
     Ok(())
 }
 

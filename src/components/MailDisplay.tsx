@@ -10,6 +10,7 @@ import {
 import { MessageBody, MessageSummary, api, explainReason } from "@/lib/api";
 import { EmailBody } from "@/components/EmailBody";
 import { SenderAvatar } from "@/components/SenderAvatar";
+import { PaneHeaderShell } from "@/components/PaneHeader";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
@@ -83,10 +84,7 @@ export function MailDisplay({
 
   return (
     <div className="flex h-full flex-col">
-      <div
-        data-tauri-drag-region
-        className="flex h-[52px] shrink-0 items-center px-2"
-      >
+      <PaneHeaderShell className="px-2">
         <div className="flex items-center gap-2">
           <ToolbarButton
             icon={Archive}
@@ -196,8 +194,7 @@ export function MailDisplay({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </div>
-      <Separator />
+      </PaneHeaderShell>
 
       {message ? (
         <div className="flex min-h-0 flex-1 flex-col">

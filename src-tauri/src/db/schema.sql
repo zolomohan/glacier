@@ -30,6 +30,26 @@ CREATE TABLE IF NOT EXISTS account_aliases (
     UNIQUE (account_id, canonical)
 );
 
+-- Folders the user has made to file allowed senders into (§4's "allow, but not
+-- into my inbox"). Each one is a real Gmail label, so filing works on the phone
+-- and in the web client too; `gmail_label_id` is the id that label was given.
+--
+-- Declared before `senders` because that table's foreign key points at it, and
+-- SQLite resolves a foreign key's target when the referencing row is written.
+CREATE TABLE IF NOT EXISTS folders (
+    id             INTEGER PRIMARY KEY,
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name           TEXT    NOT NULL,
+    gmail_label_id TEXT    NOT NULL,
+    -- Removed from this app's sidebar, but still a label in Gmail. Kept as a
+    -- row rather than deleted because every sync re-reads the mailbox's labels,
+    -- and a deleted row would simply come back on the next one.
+    hidden         INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    UNIQUE (account_id, name)
+);
+
 -- One row per address the user has ever encountered.
 --
 -- `status` records only *explicit* user decisions. Trust inferred from having
@@ -46,6 +66,18 @@ CREATE TABLE IF NOT EXISTS senders (
     domain       TEXT    NOT NULL,
     status       TEXT    NOT NULL DEFAULT 'unknown'
                  CHECK (status IN ('trusted', 'unknown', 'blocked')),
+    -- Where a trusted sender's mail should land. NULL means the inbox, which is
+    -- what "Allow to Inbox" leaves behind. Only meaningful while status is
+    -- 'trusted': a blocked or undecided sender has nowhere to be routed to.
+    folder_id    INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+    -- Whether routed mail arrives already read. Paired with folder_id because
+    -- the point of filing something away is usually not to be told about it.
+    mark_read    INTEGER NOT NULL DEFAULT 0,
+    -- Whether a blocked sender's mail goes straight to Trash rather than being
+    -- held. Only meaningful while status is 'blocked'. "Delete" here means
+    -- Gmail's Trash, which keeps it for 30 days — §5 reserves permanent
+    -- deletion for the one action the user confirms by hand.
+    auto_delete  INTEGER NOT NULL DEFAULT 0,
     first_seen   INTEGER,
     last_seen    INTEGER,
     created_at   INTEGER NOT NULL,
@@ -57,12 +89,14 @@ CREATE INDEX IF NOT EXISTS idx_senders_domain ON senders (account_id, domain);
 CREATE INDEX IF NOT EXISTS idx_senders_status ON senders (account_id, status);
 
 CREATE TABLE IF NOT EXISTS domain_rules (
-    id         INTEGER PRIMARY KEY,
-    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    domain     TEXT    NOT NULL,
-    status     TEXT    NOT NULL CHECK (status IN ('trusted', 'blocked')),
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    domain      TEXT    NOT NULL,
+    status      TEXT    NOT NULL CHECK (status IN ('trusted', 'blocked')),
+    -- As on senders: send a blocked domain's mail straight to Trash.
+    auto_delete INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
     UNIQUE (account_id, domain)
 );
 
@@ -117,6 +151,12 @@ CREATE TABLE IF NOT EXISTS messages (
     is_starred        INTEGER NOT NULL DEFAULT 0,
     placement         TEXT    NOT NULL DEFAULT 'inbox'
                       CHECK (placement IN ('inbox', 'gatekeeper', 'blocked')),
+    -- Set when a sender rule filed this message into a folder instead of the
+    -- inbox. Deliberately not a fourth `placement`: routed mail *was* let
+    -- through, so every rule about letting mail through — undo, blocking,
+    -- thread continuity — should keep treating it as delivered. This only says
+    -- which screen shows it.
+    folder_id         INTEGER REFERENCES folders(id) ON DELETE SET NULL,
     -- Where this message sat before the user's most recent decision moved it.
     -- Undo needs it: blocking a sender sweeps mail out of the inbox and out of
     -- the queue at once, and putting it all back in one place would be wrong.
@@ -136,6 +176,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_sender
     ON messages (account_id, sender_id, received_at);
 CREATE INDEX IF NOT EXISTS idx_messages_thread
     ON messages (account_id, gmail_thread_id);
+-- The index on `folder_id` is created by `migrate` rather than here: this file
+-- runs first and in full, and on an existing database `CREATE TABLE IF NOT
+-- EXISTS messages` is a no-op, so the column doesn't exist yet.
 
 -- Audit trail of what the user decided in the queue, kept so a decision can be
 -- explained or undone later.
