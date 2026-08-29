@@ -3,6 +3,7 @@
 import * as React from "react";
 import { XIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { Glass } from "glaceui";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -39,7 +40,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        "fixed inset-0 z-50 bg-black/25 backdrop-blur-[3px] data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
         className,
       )}
       {...props}
@@ -58,14 +59,33 @@ function DialogContent({
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
+      {/* Radix owns this element's positioning, focus trap and open/close
+          animation, so it stays the Content and hands the element itself to
+          Glacé via asChild. <Glass> destructures className/style/ref and merges
+          them rather than replacing, which is what makes that safe — the
+          animation and centring classes below survive intact.
+
+          --g-bg is lifted to the strong fill: a modal sits over live content and
+          has to stay readable, where a pane only sits over the desktop. The
+          radius is passed as a prop rather than a class because it also sizes
+          the refraction map, and a mismatch would bend light along a different
+          curve than the corner actually draws. */}
       <DialogPrimitive.Content
+        asChild
         data-slot="dialog-content"
-        className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
-          className,
-        )}
         {...props}
       >
+        <Glass
+          tone="dark"
+          radius={24}
+          blur={6}
+          fallbackBlur={28}
+          saturation={100}
+          className={cn(
+            "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 p-6 duration-200 outline-none [--g-bg:var(--glass-bg-strong)] data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+            className,
+          )}
+        >
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close
@@ -76,6 +96,7 @@ function DialogContent({
             <span className="sr-only">Close</span>
           </DialogPrimitive.Close>
         )}
+        </Glass>
       </DialogPrimitive.Content>
     </DialogPortal>
   );

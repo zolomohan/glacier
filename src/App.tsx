@@ -32,6 +32,8 @@ import {
   isTauri,
 } from "@/lib/api";
 import { Nav, NavLink } from "@/components/Nav";
+import { Backdrop } from "@/components/Backdrop";
+import { Glass } from "glaceui";
 import { buildFolderTree, visibleFolderRows } from "@/lib/folders";
 import { SidebarFolderSkeleton } from "@/components/ListSkeleton";
 import { MailList } from "@/components/MailList";
@@ -50,7 +52,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Toaster } from "@/components/ui/sonner";
+import { Toaster } from "@/components/ui/toaster";
 import { ConfirmDialog, confirm } from "@/components/ConfirmDialog";
 import { FolderPickerDialog } from "@/components/FolderPicker";
 import { PromptDialog, promptText } from "@/components/PromptDialog";
@@ -60,7 +62,7 @@ import {
   ResizablePanelGroup,
   useDefaultLayout,
 } from "@/components/ui/resizable";
-import { toast } from "sonner";
+import { toast } from "glaceui";
 import { cn } from "@/lib/utils";
 
 const LAYOUT_KEY = "who-dis.layout";
@@ -605,25 +607,29 @@ export default function App() {
 
   if (!isTauri()) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
-        <h1 className="text-[19px] font-semibold">Open the app window</h1>
-        <p className="text-muted-foreground max-w-[46ch] text-[13px] leading-relaxed">
-          This page is being served to a browser, where who-dis can't reach
-          Gmail or the local database. Run <code>yarn tauri dev</code> and use
-          the native window.
-        </p>
-      </div>
+      <>
+        <Backdrop />
+        <div className="relative z-10 flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
+          <h1 className="text-[19px] font-semibold">Open the app window</h1>
+          <p className="text-muted-foreground max-w-[46ch] text-[13px] leading-relaxed">
+            This page is being served to a browser, where who-dis can't reach
+            Gmail or the local database. Run <code className="font-mono text-[12px]">yarn tauri dev</code> and use
+            the native window.
+          </p>
+        </div>
+      </>
     );
   }
 
   if (!account) {
     return (
       <>
+        <Backdrop />
         <div
           data-tauri-drag-region
-          className="flex h-full flex-col items-center justify-center gap-6 px-8 text-center"
+          className="relative z-10 flex h-full flex-col items-center justify-center gap-6 px-8 text-center"
         >
-          <div className="bg-primary/8 ring-primary/10 grid size-14 place-items-center rounded-2xl ring-1">
+          <div className="glass text-primary grid size-14 place-items-center rounded-2xl">
             <ShieldQuestion className="text-primary size-6" strokeWidth={2} />
           </div>
           <div className="space-y-2">
@@ -637,7 +643,7 @@ export default function App() {
           <button
             onClick={connect}
             disabled={connecting}
-            className="bg-primary text-primary-foreground shadow-soft inline-flex h-9 items-center gap-2 rounded-lg px-5 text-[13.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="bg-primary/80 text-primary-foreground border-primary/40 shadow-soft inline-flex h-9 items-center gap-2 rounded-lg border px-5 text-[13.5px] font-semibold backdrop-blur transition-all hover:bg-primary/90 active:scale-[0.97] disabled:opacity-60"
           >
             {connecting && <Loader2 className="size-4 animate-spin" />}
             Connect Gmail
@@ -651,9 +657,10 @@ export default function App() {
 
   return (
     <>
+      <Backdrop />
       <ResizablePanelGroup
         orientation="horizontal"
-        className="h-full items-stretch"
+        className="relative z-10 h-full items-stretch"
         defaultLayout={defaultLayout}
         onLayoutChanged={onLayoutChanged}
       >
@@ -794,7 +801,23 @@ export default function App() {
 
         <ResizableHandle withHandle />
 
-        <ResizablePanel id="list" defaultSize="32" minSize="24">
+        <ResizablePanel id="list" className="h-full" defaultSize="32" minSize="24">
+          {/* refract={false} on purpose: the displacement map is generated at
+              the element's real size, and at a full column's height that is a
+              large filter redrawn on every resize for an effect no one can see
+              at this scale. The hook still returns a genuine backdrop blur on
+              that path, so the pane is real glass — just not a lens.
+              saturation={100} because Glacé defaults to 180, which would
+              re-amplify whatever colour sits behind the window. */}
+          <Glass
+            as="div"
+            tone="dark"
+            refract={false}
+            saturation={100}
+            fallbackBlur={15}
+            radius={0}
+            className="h-full border-0 [--g-bg:var(--glass-bg-quiet)] [box-shadow:none]"
+          >
           {view === "gatekeeper" ? (
             <GatekeeperQueue
               senders={senders}
@@ -869,7 +892,7 @@ export default function App() {
                 }
               />
 
-              <div className="bg-background/95 supports-[backdrop-filter]:bg-background/60 shrink-0 p-4 backdrop-blur">
+              <div className="shrink-0 p-4">
                 <div className="relative">
                   <Search className="text-muted-foreground absolute top-2.5 left-2 size-4" />
                   <Input
@@ -901,11 +924,30 @@ export default function App() {
               </div>
             </Tabs>
           )}
+          </Glass>
         </ResizablePanel>
 
         <ResizableHandle withHandle />
 
-        <ResizablePanel id="detail" defaultSize="48" minSize="30">
+        <ResizablePanel id="detail" className="h-full" defaultSize="48" minSize="30">
+          <Glass
+            as="div"
+            tone="dark"
+            refract={false}
+            saturation={100}
+            fallbackBlur={20}
+            radius={0}
+            className="h-full border-0 [--g-bg:var(--glass-bg)] [box-shadow:none]"
+          >
+          {/* Keyed on whatever is actually being shown, so the pane replays its
+              entrance when you move to a different message, sender or rule —
+              but sits still while you scroll or act on the one you're reading.
+              The children all root at `h-full`, so this wrapper has to as
+              well or the column collapses to its content. */}
+          <div
+            key={`${view}:${selected?.gmail_message_id ?? senderSel?.sender_email ?? ruleSel?.target ?? "none"}`}
+            className="animate-pane-in h-full"
+          >
           {isRules ? (
             ruleSel ? (
               view === "allowed" ? (
@@ -946,6 +988,8 @@ export default function App() {
               onClose={() => setSelected(null)}
             />
           )}
+          </div>
+          </Glass>
         </ResizablePanel>
       </ResizablePanelGroup>
       <Toaster position="bottom-center" />

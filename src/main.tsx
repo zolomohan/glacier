@@ -2,22 +2,28 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { applyBackdropMode } from "@/lib/backdrop";
 import "./index.css";
 
 /**
- * Tailwind's `dark:` variant keys off a class, and nothing adds it on its own —
- * without this the app renders light even on a dark desktop. Applied before
- * React mounts so there's no flash of the wrong theme.
+ * The app is dark, full stop — it no longer follows the system.
+ *
+ * This isn't a preference so much as a property of the material: the panes are
+ * frosted glass, and glass only reads as glass when its fill is darker than
+ * what's behind it. A light theme meant white fills, which brightened the
+ * desktop showing through and left every pane looking like tracing paper. The
+ * palette in index.css is dark on :root, so the class here exists only for the
+ * handful of `dark:` variants the components still use.
+ *
+ * To restore system-following, put the light half of the palette back in :root,
+ * move the dark half into a `.dark` block, and toggle this class off a
+ * `prefers-color-scheme` media query.
  */
-function followSystemTheme() {
-  const query = window.matchMedia("(prefers-color-scheme: dark)");
-  const apply = () =>
-    document.documentElement.classList.toggle("dark", query.matches);
-  apply();
-  query.addEventListener("change", apply);
-}
+document.documentElement.classList.add("dark");
 
-followSystemTheme();
+/* Decides vibrancy vs. in-app gradient, and stamps <html> so the stylesheet can
+   stop painting the body on the vibrancy path. Must run before first paint. */
+applyBackdropMode();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

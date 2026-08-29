@@ -2,7 +2,7 @@ import { Check, ChevronsUpDown, LogOut, Plus } from "lucide-react";
 import { AccountInfo } from "@/lib/api";
 import { SenderAvatar } from "@/components/SenderAvatar";
 import { confirm } from "@/components/ConfirmDialog";
-import { toast } from "sonner";
+import { toast } from "glaceui";
 import {
   DropdownMenu,
   DropdownMenuContent,

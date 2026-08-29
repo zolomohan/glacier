@@ -1,7 +1,21 @@
-@import "@fontsource-variable/afacad";
-@import "@fontsource-variable/inter";
+/*
+ * Layer order matters more than usual here. Glacé ships plain unlayered CSS,
+ * and unlayered rules beat *any* layered rule regardless of source order — so
+ * left alone, `.glace-gbtn { padding: 10px 20px }` would win against Tailwind's
+ * `px-4` and the app's whole size system would quietly stop working.
+ *
+ * Pinning it into `glace` puts it above Preflight (so the components still get
+ * their base styling) but below `utilities` (so our classes win). Declared
+ * before the imports because that is the only place a layer statement is
+ * allowed to set the order.
+ */
+@layer theme, base, components, glace, utilities;
+
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "glaceui/styles.css" layer(glace);
 
 @custom-variant dark (&:is(.dark *));
 
@@ -25,21 +39,37 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-glass: var(--glass-bg);
+  --color-glass-strong: var(--glass-bg-strong);
+  --color-glass-quiet: var(--glass-bg-quiet);
+  --color-glass-border: var(--glass-border);
 
   /*
-   * Two faces, one job each. Afacad — humanist, slightly narrow, a little warm
-   * in the terminals — names things: pane titles, section headings, dialogs.
-   * Inter reads everything else; it was drawn for 11–13px UI text, which is the
-   * size nearly all of this app runs at, and it is neutral enough to leave the
-   * character to the headings rather than compete with them.
+   * One superfamily, two cuts. Geist was drawn by Vercel for interfaces, and
+   * nearly all of this app is 11–13px UI text — which is the size it is
+   * optimised for and the size most display faces fall apart at. Headings use
+   * the same face rather than a contrasting one: with a single family the
+   * hierarchy has to come from weight, size and spacing, which is the harder
+   * discipline but the one this app was already built on.
+   *
+   * Geist Mono is not decoration — it carries the counts and figures. A mail
+   * client is full of numbers that change in place (unread tallies, message
+   * counts), and a mono's fixed advance stops them shifting as they tick.
    */
-  --font-display: "Afacad Variable", "Afacad", -apple-system, sans-serif;
-  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont,
+  --font-display: "Geist Variable", "Geist", -apple-system, sans-serif;
+  --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont,
     sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -48,88 +78,89 @@
 }
 
 /*
- * Black, white, and the greys between them. No hue anywhere.
+ * One palette, and it is dark.
  *
- * With no colour to lean on, hierarchy is carried entirely by weight, size and
- * spacing — which is the harder discipline but the one that ages well. The sole
- * exception is destructive red, kept because a delete that looks like every
- * other button is a hazard rather than a style choice.
+ * This used to follow the system and ship a light theme beside the dark one.
+ * It doesn't any more, for a reason specific to the material: frosted glass
+ * tinted *white* brightens whatever sits behind it, so on a light desktop every
+ * pane turned milky and the window washed out. The fix isn't a dimmer white —
+ * it's inverting what the glass is made of. These fills are dark and fairly
+ * opaque, so the frost darkens the wallpaper behind it and the panes read as
+ * smoked glass rather than tracing paper.
+ *
+ * The values sit on :root rather than in a .dark block so there is no window of
+ * light paint before the class lands. The class is still applied in main.tsx,
+ * because a handful of `dark:` variants in the components key off it.
+ *
+ * The neutrals are pure achromatic grey — chroma 0, no hue at all. An earlier
+ * pass ran them at hue 275 on the theory that the blur wants something to bend;
+ * in practice, over a real desktop, that plus a saturation boost read as a blue
+ * cast across every pane. Colour belongs to the accents only: violet carries
+ * primary, and four semantic hues do the signalling. The greys stay grey.
  */
 :root {
-  --radius: 0.6rem;
+  --radius: 0.75rem;
 
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.185 0 0);
-  --surface: oklch(0.975 0 0);
-  --elevated: oklch(1 0 0);
+  --background: oklch(0.17 0 0);
+  --foreground: oklch(0.94 0 0);
+  --surface: oklch(0.21 0 0);
+  --elevated: oklch(0.25 0 0);
 
-  --card: oklch(1 0 0);
+  --card: oklch(0.22 0 0 / 0.55);
   --card-foreground: var(--foreground);
-  --popover: oklch(1 0 0);
+  --popover: oklch(0.19 0 0 / 0.9);
   --popover-foreground: var(--foreground);
 
-  --primary: oklch(0.185 0 0);
-  --primary-foreground: oklch(1 0 0);
+  --primary: oklch(0.66 0.17 288);
+  --primary-foreground: oklch(0.15 0.03 288);
 
-  --secondary: oklch(0.965 0 0);
-  --secondary-foreground: oklch(0.25 0 0);
+  --secondary: oklch(0.28 0 0 / 0.7);
+  --secondary-foreground: oklch(0.93 0 0);
 
-  --muted: oklch(0.965 0 0);
-  --muted-foreground: oklch(0.53 0 0);
-  --subtle: oklch(0.66 0 0);
+  --muted: oklch(0.26 0 0 / 0.6);
+  --muted-foreground: oklch(0.66 0 0);
+  --subtle: oklch(0.53 0 0);
 
-  --accent: oklch(0.955 0 0);
-  --accent-foreground: oklch(0.22 0 0);
+  --accent: oklch(0.66 0.17 288 / 0.24);
+  --accent-foreground: oklch(0.86 0.09 288);
 
-  --destructive: oklch(0.5 0.17 26);
-  --destructive-foreground: oklch(0.99 0 0);
+  --destructive: oklch(0.63 0.18 22);
+  --destructive-foreground: oklch(0.16 0.03 22);
+  --success: oklch(0.68 0.14 155);
+  --success-foreground: oklch(0.15 0.03 155);
+  --warning: oklch(0.76 0.14 75);
+  --warning-foreground: oklch(0.17 0.03 75);
+  --info: oklch(0.68 0.13 235);
+  --info-foreground: oklch(0.15 0.03 235);
 
-  --border: oklch(0.92 0 0);
-  --border-strong: oklch(0.86 0 0);
-  --input: oklch(0.9 0 0);
-  --ring: oklch(0.55 0 0);
+  --border: oklch(1 0 0 / 0.09);
+  --border-strong: oklch(1 0 0 / 0.16);
+  --input: oklch(1 0 0 / 0.12);
+  --ring: oklch(0.66 0.17 288);
 
-  --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.04), 0 4px 16px oklch(0 0 0 / 0.05);
-}
+  /*
+   * The glass. These are *dark* fills at fairly high alpha, which is the whole
+   * reason the app reads as dark: a white fill at low alpha would let the
+   * desktop through and lift everything, which is exactly what "more
+   * transparent" must not do here. There is deliberately no rim highlight —
+   * edges are a hairline border and a black drop shadow, never a light line.
+   */
+  --glass-bg: oklch(0.16 0 0 / 0.38);
+  --glass-bg-strong: oklch(0.15 0 0 / 0.62);
+  --glass-bg-quiet: oklch(0.16 0 0 / 0.22);
+  --glass-border: oklch(1 0 0 / 0.06);
+  --glass-blur: 30px;
+  --glass-saturate: 100%;
 
-/*
- * Dark is charcoal, not void: the base is #191919, and everything above it is
- * lifted to keep the same steps apart that the light theme has. Pitch black
- * makes every panel edge a hard seam and turns white text into glare.
- */
-.dark {
-  --background: oklch(0.213 0 0); /* #191919 */
-  --foreground: oklch(0.97 0 0);
-  --surface: oklch(0.243 0 0);
-  --elevated: oklch(0.272 0 0);
+  --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.4), 0 10px 34px oklch(0 0 0 / 0.4);
+  --glass-shadow: var(--shadow-soft);
 
-  --card: oklch(0.262 0 0);
-  --card-foreground: var(--foreground);
-  --popover: oklch(0.272 0 0);
-  --popover-foreground: var(--foreground);
-
-  --primary: oklch(0.97 0 0);
-  --primary-foreground: oklch(0.213 0 0);
-
-  --secondary: oklch(0.305 0 0);
-  --secondary-foreground: oklch(0.96 0 0);
-
-  --muted: oklch(0.295 0 0);
-  --muted-foreground: oklch(0.71 0 0);
-  --subtle: oklch(0.585 0 0);
-
-  --accent: oklch(0.325 0 0);
-  --accent-foreground: oklch(0.97 0 0);
-
-  --destructive: oklch(0.66 0.15 26);
-  --destructive-foreground: oklch(0.213 0 0);
-
-  --border: oklch(1 0 0 / 10%);
-  --border-strong: oklch(1 0 0 / 18%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.7 0 0);
-
-  --shadow-soft: 0 1px 2px oklch(0 0 0 / 0.3), 0 6px 20px oklch(0 0 0 / 0.28);
+  /* Deep, desaturated blobs — bright enough to give the blur something to
+     bend, dim enough that they never become the brightest thing on screen. */
+  --backdrop-1: oklch(0.36 0.14 292 / 0.4);
+  --backdrop-2: oklch(0.32 0.11 215 / 0.32);
+  --backdrop-3: oklch(0.34 0.1 340 / 0.24);
+  --backdrop-base: oklch(0.145 0 0);
 }
 
 @layer base {
@@ -145,9 +176,21 @@
   }
 
   body {
-    @apply bg-background text-foreground font-sans antialiased;
-    letter-spacing: -0.006em;
+    @apply text-foreground font-sans antialiased;
+    background: var(--backdrop-base);
+    letter-spacing: -0.011em;
     text-rendering: optimizeLegibility;
+  }
+
+  /*
+   * Vibrancy path: the window is genuinely transparent and macOS is painting an
+   * NSVisualEffectView behind the webview, so anything we paint on <body> would
+   * sit *on top* of the wallpaper and cancel the effect. Hand the background
+   * back to the compositor and let the glass frost against the real desktop.
+   */
+  html[data-backdrop="vibrancy"],
+  html[data-backdrop="vibrancy"] body {
+    background: transparent;
   }
 
   /* Every heading is Afacad, whatever draws it — so a new pane title can't
@@ -158,7 +201,8 @@
   h3,
   h4 {
     @apply font-display;
-    letter-spacing: 0;
+    font-weight: 600;
+    letter-spacing: -0.023em;
   }
 
   /* Chrome is chrome: only mail content should look selectable. */
@@ -172,7 +216,7 @@
   }
 
   :focus-visible {
-    @apply outline-ring/60 rounded-sm outline-2 outline-offset-2;
+    @apply outline-ring/70 rounded-sm outline-2 outline-offset-2;
   }
 
   /* Thin, self-effacing scrollbars. The stock macOS overlay bar is fine until
@@ -195,19 +239,130 @@
   }
 }
 
+/*
+ * Glacé's own surfaces, wired to our palette.
+ *
+ * `Glass`, `GlassCard` and `GlassButton` all render `.glace-glass`, which ships
+ * its own look: a white rim, a white corner sheen, a blue-leaning fill
+ * (rgba(28,28,32) — blue above red) and a hardcoded system font stack. Every one
+ * of those fights a decision made elsewhere in this file, so the component's
+ * five `--g-*` inputs are redefined here instead of being left at their
+ * defaults. Unlayered on purpose: these must beat `@layer glace`, and layer
+ * order outranks specificity, so this wins without a specificity war.
+ *
+ * `--g-highlight: transparent` is doing a lot of work — it is the source of the
+ * inset rim, the ::before edge gradient *and* the corner wash, so zeroing it
+ * removes all three in one go.
+ */
+.glace-glass,
+.glace-gbtn,
+.glace-card {
+  --g-bg: var(--glass-bg);
+  --g-border: var(--glass-border);
+  --g-highlight: transparent;
+  --g-text: var(--foreground);
+  --g-shadow: var(--shadow-soft);
+  font-family: inherit;
+}
+
+/*
+ * The sheen is a white sweep that the library leaves on at rest (opacity .4),
+ * which is precisely the stray brightness the rest of this design removes. It
+ * is hardcoded rgba(255,255,255,.22) rather than a variable, so it has to be
+ * damped directly. Kept as a hover/press gesture at a fraction of the strength,
+ * because as motion it earns its place — set the first rule's opacity to 0 and
+ * delete the other two to remove it entirely.
+ */
+.glace-gbtn-label {
+  /* The library fixes these at `gap: 8px` and leaves the span shrink-to-fit.
+     Inheriting instead lets a button's own gap-* and justify-* utilities reach
+     the content, and `flex: 1` gives `ml-auto` inside a button something full
+     width to push against — otherwise trailing counts collapse toward the
+     label. `min-width: 0` keeps truncation working inside it. */
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: inherit;
+  justify-content: inherit;
+}
+
+.glace-sheen {
+  opacity: 0;
+}
+.glace-glass--sheen:hover .glace-sheen {
+  opacity: 0.16;
+}
+.glace-glass--sheen:active .glace-sheen {
+  opacity: 0.2;
+}
+
+/*
+ * Map Glacé's toaster onto our tokens so its toasts are the same glass as the
+ * rest of the app rather than the library's stock frost.
+ */
+[data-glace-toaster] {
+  --glace-bg: var(--glass-bg-strong);
+  --glace-border: var(--glass-border);
+  --glace-highlight: transparent;
+  --glace-text: var(--foreground);
+  --glace-muted: var(--muted-foreground);
+  --glace-radius: var(--radius);
+  --glace-shadow: var(--shadow-soft);
+  --glace-blur: var(--glass-blur);
+  --glace-btn-bg: var(--primary);
+  --glace-btn-fg: var(--primary-foreground);
+  --glace-btn-ghost: var(--muted);
+  --glace-font: var(--font-sans);
+}
+
 @layer utilities {
   .tnum {
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    font-feature-settings: "ss03";
+    letter-spacing: -0.02em;
   }
 
   /* Section captions: small, tracked, quiet. */
   .caption {
-    @apply text-subtle text-[10.5px] font-semibold tracking-[0.09em] uppercase;
+    @apply text-subtle text-[10.5px] font-semibold tracking-[0.075em] uppercase;
   }
 
   .shadow-soft {
     box-shadow: var(--shadow-soft);
   }
+
+  /*
+   * What's left of the hand-rolled glass. The panes and cards now render
+   * Glacé's own <Glass>/<GlassCard>, so these two only serve the surfaces that
+   * are someone else's element to own: Radix's dialog, menu, select and tooltip
+   * content, plus a couple of small chrome bits. `.glass` is the default;
+   * `.glass-strong` is for anything that must stay readable over arbitrary
+   * wallpaper.
+   *
+   * Each is a real backdrop-filter, so they only look like glass when something
+   * is actually behind them. Nesting two is wasted GPU and a muddier result:
+   * put glass on the pane, not on the pane *and* every row inside it.
+   */
+  .glass {
+    background: var(--glass-bg);
+    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(var(--glass-blur))
+      saturate(var(--glass-saturate));
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .glass-strong {
+    background: var(--glass-bg-strong);
+    backdrop-filter: blur(calc(var(--glass-blur) * 1.4))
+      saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.4))
+      saturate(var(--glass-saturate));
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+  }
+
+
 
   /* A hairline that fades at both ends, so panel edges don't terminate in a
      hard tick against the window frame. */
@@ -220,6 +375,94 @@
       transparent
     );
   }
+}
+
+/*
+ * Motion vocabulary.
+ *
+ * Three shapes, deliberately few. `row-in` brings list items up as they arrive;
+ * `pane-in` is for a whole column changing identity; `pop-in` is for something
+ * appearing in place (a badge, a count). Everything is fast — 160-260ms — because
+ * this is a mail client that gets driven with the keyboard, and animation that
+ * outlasts the user's next keystroke stops being feedback and becomes latency.
+ *
+ * All three are `backwards`-filled so a staggered delay holds the element at its
+ * start frame instead of flashing it at full opacity first.
+ */
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.995);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+}
+
+.animate-row-in {
+  animation: row-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+
+  /*
+   * Cascade the first dozen rows in. Past that the delay would be longer than
+   * anyone waits, and rows that far down are below the fold anyway — they just
+   * animate immediately. Done with nth-child rather than an inline delay per
+   * row so no list has to thread an index through to its row component.
+   */
+  &:nth-child(1) {
+    animation-delay: 0ms;
+  }
+  &:nth-child(2) {
+    animation-delay: 22ms;
+  }
+  &:nth-child(3) {
+    animation-delay: 44ms;
+  }
+  &:nth-child(4) {
+    animation-delay: 66ms;
+  }
+  &:nth-child(5) {
+    animation-delay: 88ms;
+  }
+  &:nth-child(6) {
+    animation-delay: 110ms;
+  }
+  &:nth-child(7) {
+    animation-delay: 132ms;
+  }
+  &:nth-child(8) {
+    animation-delay: 154ms;
+  }
+  &:nth-child(9) {
+    animation-delay: 176ms;
+  }
+  &:nth-child(10) {
+    animation-delay: 198ms;
+  }
+  &:nth-child(11) {
+    animation-delay: 220ms;
+  }
+  &:nth-child(12) {
+    animation-delay: 242ms;
+  }
+}
+
+.animate-pane-in {
+  animation: pane-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.animate-pop-in {
+  animation: pop-in 0.18s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
 }
 
 @keyframes row-out {
@@ -244,4 +487,37 @@
 }
 .animate-sync-sweep {
   animation: sync-sweep 1.4s ease-in-out infinite;
+}
+
+/* Backdrop blobs drift so the glass has something slowly changing to refract.
+   Disabled wholesale under reduced-motion — this is decoration, not feedback. */
+@keyframes backdrop-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(4%, -3%, 0) scale(1.08);
+  }
+  66% {
+    transform: translate3d(-3%, 4%, 0) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sync-sweep,
+  .row-out,
+  .animate-row-in,
+  .animate-pane-in,
+  .animate-pop-in {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+  [data-backdrop-blob] {
+    animation: none !important;
+  }
 }

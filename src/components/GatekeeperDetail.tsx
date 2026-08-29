@@ -136,7 +136,7 @@ function ScopeToggle({
           className={cn(
             "inline-flex h-6 max-w-[16ch] items-center gap-1.5 rounded-[5px] px-2 text-[11.5px] font-medium transition-colors",
             scope === value
-              ? "bg-background text-foreground shadow-sm"
+              ? "border-glass-border bg-[var(--glass-bg-strong)] text-foreground shadow-soft"
               : "text-muted-foreground hover:text-foreground",
           )}
         >

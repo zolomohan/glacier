@@ -1,6 +1,6 @@
 import { api } from "@/lib/api";
 import { confirm } from "@/components/ConfirmDialog";
-import { toast } from "sonner";
+import { toast } from "glaceui";
 
 export type DecisionAction =
   | "allow"

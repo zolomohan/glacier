@@ -1,5 +1,5 @@
 import { ChevronRight, Inbox, X } from "lucide-react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipContent,
@@ -26,6 +26,25 @@ export interface NavLink {
   /** Identity for folding, which is the folder path rather than the view. */
   path?: string;
 }
+
+/**
+ * The selected row: a flat wash of transparent white, no fill of its own.
+ *
+ * The accent fill this used to carry made every sidebar row a coloured slab
+ * competing with the mail beside it. Selection only has to say "you are here",
+ * and over a dark window a little of the foreground colour says it — the same
+ * `bg-foreground/N` the message lists use for their own selected rows.
+ */
+const SELECTED = "bg-foreground/10 text-foreground hover:bg-foreground/[0.14]";
+const UNSELECTED = "hover:bg-foreground/5 hover:text-foreground";
+
+/**
+ * These rows are `<Button>`s, and a button is a pill here. A row is not: it
+ * takes the same twelve pixels every list in the app takes, so the sidebar and
+ * the lists beside it agree on what a selected thing looks like. See
+ * `@/lib/rows`.
+ */
+const ROW_SHAPE = "rounded-xl";
 
 /**
  * The left column, which collapses to an icon rail when its panel is dragged
@@ -61,13 +80,13 @@ export function Nav({
             <Tooltip key={index} delayDuration={0}>
               <TooltipTrigger asChild>
                 <Button
-                  variant={link.variant}
+                  variant="ghost"
                   size="icon"
                   onClick={() => onSelect(link.view)}
                   className={cn(
                     "size-9",
-                    link.variant === "default" &&
-                      "bg-primary text-primary-foreground hover:bg-primary/90",
+                    ROW_SHAPE,
+                    link.variant === "default" ? SELECTED : UNSELECTED,
                   )}
                 >
                   <link.icon className="size-4" />
@@ -85,7 +104,9 @@ export function Nav({
             </Tooltip>
           ) : (
             <div key={index} className="group/row relative">
-              <button
+              <Button
+                variant="ghost"
+                size="sm"
                 onClick={() =>
                   link.selectable === false && link.path
                     ? onToggle?.(link.path)
@@ -94,39 +115,43 @@ export function Nav({
                 // Indented by nesting rather than by a tree of boxes: the whole
                 // sidebar is one column of rows, and a nested folder should read
                 // as one of them sitting further in.
-                style={
-                  link.depth ? { paddingLeft: 8 + link.depth * 14 } : undefined
-                }
+                //
+                // Inline, and set at every depth including none, because the
+                // base of 8 is load-bearing: it is what puts a top-level icon
+                // exactly under the left edge of the account avatar above. The
+                // button's own `has-[svg]:px-2.5` would otherwise win it back.
+                style={{ paddingLeft: 8 + (link.depth ?? 0) * 14 }}
                 className={cn(
-                  buttonVariants({ variant: link.variant, size: "sm" }),
-                  link.variant === "default" &&
-                    "bg-primary text-primary-foreground hover:bg-primary/90",
-                  "w-full justify-start",
+                  "w-full justify-start gap-2",
+                  ROW_SHAPE,
+                  link.variant === "default" ? SELECTED : UNSELECTED,
                 )}
               >
-                {/* Holds its width whether or not the row folds, so names down
-                    a branch still line up under each other. */}
-                <span
-                  onClick={(e) => {
-                    if (!link.expandable || !link.path) return;
-                    e.stopPropagation();
-                    onToggle?.(link.path);
-                  }}
-                  className={cn(
-                    "-ml-1 mr-0.5 grid size-4 shrink-0 place-items-center rounded",
-                    link.expandable && "hover:bg-foreground/10",
-                  )}
-                >
-                  {link.expandable && (
+                {/* One glyph slot at the row's left edge, so every icon lines
+                    up with the account avatar above it. A foldable folder
+                    spends that slot on its arrow instead of its folder icon:
+                    the arrow is the more useful of the two, and giving it a
+                    column of its own pushed every row in the sidebar right by
+                    its width. */}
+                {link.expandable ? (
+                  <span
+                    onClick={(e) => {
+                      if (!link.path) return;
+                      e.stopPropagation();
+                      onToggle?.(link.path);
+                    }}
+                    className="hover:bg-foreground/10 grid size-4 shrink-0 place-items-center rounded"
+                  >
                     <ChevronRight
                       className={cn(
-                        "size-3 transition-transform",
+                        "size-3.5 transition-transform",
                         link.expanded && "rotate-90",
                       )}
                     />
-                  )}
-                </span>
-                <link.icon className="mr-2 size-4 shrink-0" />
+                  </span>
+                ) : (
+                  <link.icon className="size-4 shrink-0" />
+                )}
                 <span className="min-w-0 truncate">{link.title}</span>
                 {link.label && (
                   <span
@@ -136,24 +161,19 @@ export function Nav({
                       // aside, so the row's contents don't move on hover.
                       onRemove && "group-hover/row:invisible",
                       link.variant === "default"
-                        ? "text-primary-foreground/85"
+                        ? "text-foreground/70"
                         : "text-muted-foreground",
                     )}
                   >
                     {link.label}
                   </span>
                 )}
-              </button>
+              </Button>
               {onRemove && link.selectable !== false && (
                 <button
                   onClick={() => onRemove(link.view)}
                   title={`Remove ${link.title}`}
-                  className={cn(
-                    "absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100",
-                    link.variant === "default"
-                      ? "text-primary-foreground/80 hover:bg-primary-foreground/15"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary",
-                  )}
+                  className="text-muted-foreground hover:text-foreground hover:bg-foreground/10 absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100"
                 >
                   <X className="size-3.5" />
                 </button>

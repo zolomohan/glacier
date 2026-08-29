@@ -70,7 +70,7 @@ export function EmailBody({ body }: { body: MessageBody | null }) {
             </span>
             <button
               onClick={() => setShowImages(true)}
-              className="text-foreground hover:bg-background shrink-0 rounded-md px-2 py-1 font-medium transition-colors"
+              className="text-foreground hover:bg-foreground/10 shrink-0 rounded-md px-2 py-1 font-medium transition-colors"
             >
               Show images
             </button>
