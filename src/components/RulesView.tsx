@@ -26,8 +26,8 @@ import { SectionCaption } from "@/components/SectionCaption";
 import { SenderListSkeleton } from "@/components/ListSkeleton";
 import { applyDecision } from "@/lib/decisions";
 import { chooseFolder } from "@/components/FolderPicker";
-import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { toast } from "glaceui";
+import { rowClass } from "@/lib/rows";
 
 export type RuleSide = "allowed" | "blocked";
 
@@ -115,7 +115,7 @@ export function RuleList({
             />
           )}
           {held.length > 0 && (
-            <ul className="pb-4">
+            <ul className="space-y-0.5 px-2 pb-4">
               {held.map((e) => (
                 <RuleRow
                   key={`${e.kind}:${e.target}`}
@@ -137,7 +137,7 @@ export function RuleList({
                 label="Deleted on arrival"
                 count={deleted.length}
               />
-              <ul className="pb-4">
+              <ul className="space-y-0.5 px-2 pb-4">
                 {deleted.map((e) => (
                   <RuleRow
                     key={`${e.kind}:${e.target}`}
@@ -161,21 +161,13 @@ export function RuleList({
               <p className="caption px-5 pt-3 pb-1.5">
                 Reaching your inbox without a rule
               </p>
-              <ul className="pb-4">
+              <ul className="space-y-0.5 px-2 pb-4">
                 {inferred.map((s) => (
                   <li key={s.sender_email}>
                     <button
                       onClick={() => onSelectInferred?.(s)}
-                      className={cn(
-                        "relative flex w-full items-center gap-3 px-5 py-3 text-left transition-colors",
-                        selectedInferred === s.sender_email
-                          ? "bg-accent"
-                          : "hover:bg-surface",
-                      )}
+                      className={rowClass(selectedInferred === s.sender_email)}
                     >
-                      {selectedInferred === s.sender_email && (
-                        <span className="bg-primary absolute inset-y-1 left-0 w-[3px] rounded-r-full" />
-                      )}
                       <SenderAvatar
                         name={s.sender_name}
                         email={s.sender_email}
@@ -236,18 +228,8 @@ function RuleRow({
   onSelect: (e: RuleEntry) => void;
 }) {
   return (
-    <li>
-      <button
-        onClick={() => onSelect(e)}
-        className={cn(
-          "relative flex w-full items-center gap-3 px-5 py-3 text-left transition-colors",
-          selected ? "bg-accent" : "hover:bg-surface",
-        )}
-      >
-        {selected && (
-          <span className="bg-primary absolute inset-y-1 left-0 w-[3px] rounded-r-full" />
-        )}
-
+    <li className="animate-row-in">
+      <button onClick={() => onSelect(e)} className={rowClass(selected)}>
         {e.kind === "domain" ? (
           <div className="bg-secondary text-muted-foreground grid size-9 shrink-0 place-items-center rounded-[9px]">
             <Globe className="size-4" strokeWidth={1.9} />

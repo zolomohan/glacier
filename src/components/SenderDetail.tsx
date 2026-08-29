@@ -8,12 +8,13 @@ import {
   reasonLabel,
   relativeTime,
 } from "@/lib/api";
+import { rowClass } from "@/lib/rows";
 import { SenderAvatar } from "@/components/SenderAvatar";
 import { MessageReader } from "@/components/MessageReader";
 import { PaneHeader, PaneHeaderShell } from "@/components/PaneHeader";
 import { SectionCaption } from "@/components/SectionCaption";
 import { MessageListSkeleton } from "@/components/ListSkeleton";
-import { toast } from "sonner";
+import { toast } from "glaceui";
 
 /**
  * One correspondent, and everything they've sent.
@@ -186,7 +187,7 @@ function MessageRows({
   onOpen: (m: MessageSummary) => void;
 }) {
   return (
-    <ul className="divide-border/70 divide-y">
+    <ul className="space-y-0.5 px-2 py-1.5">
       {messages.map((m, i) => {
         // The reason belongs to the sender far more often than to the message,
         // so a run of forty messages repeated one sentence forty times. Printed
@@ -196,10 +197,12 @@ function MessageRows({
           i === 0 || reasonKey(m.reason) !== reasonKey(messages[i - 1].reason);
 
         return (
-          <li key={m.gmail_message_id}>
+          <li key={m.gmail_message_id} className="animate-row-in">
             <button
               onClick={() => onOpen(m)}
-              className="hover:bg-surface flex w-full flex-col gap-0.5 px-6 py-3 text-left transition-colors"
+              // Stacked rather than in a line: this row is a subject over its
+              // reason, with no avatar to sit beside.
+              className={rowClass(false, "flex-col items-stretch gap-0.5")}
             >
               <div className="flex items-baseline justify-between gap-3">
                 <span className="truncate text-[13px] font-medium">

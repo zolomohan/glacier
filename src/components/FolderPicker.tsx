@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { rowClass } from "@/lib/rows";
 
 /**
  * "Allow, but not into my inbox."
@@ -133,10 +134,7 @@ export function FolderPickerDialog({
   const selected = folders?.find((f) => f.id === chosen) ?? null;
 
   return (
-    <Dialog
-      open={!!request}
-      onOpenChange={(open) => !open && settle(null)}
-    >
+    <Dialog open={!!request} onOpenChange={(open) => !open && settle(null)}>
       <DialogContent className="sm:max-w-[440px]">
         <DialogHeader>
           <DialogTitle>Allow to a folder</DialogTitle>
@@ -160,11 +158,9 @@ export function FolderPickerDialog({
                     <button
                       type="button"
                       onClick={() => setChosen(f.id)}
-                      className={cn(
-                        "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors",
-                        chosen === f.id
-                          ? "bg-accent font-medium"
-                          : "hover:bg-secondary",
+                      className={rowClass(
+                        chosen === f.id,
+                        cn("text-[13px]", chosen === f.id && "font-medium"),
                       )}
                     >
                       <FolderIcon className="text-muted-foreground size-4 shrink-0" />

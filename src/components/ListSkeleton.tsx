@@ -28,7 +28,7 @@ export function SenderListSkeleton({ rows = 7 }: { rows?: number }) {
       {Array.from({ length: rows }, (_, i) => (
         <li
           key={i}
-          className="border-border/70 flex items-center gap-3 border-b px-6 py-2.5"
+          className="flex items-center gap-3 rounded-full px-4 py-2.5"
         >
           <Skeleton className="size-9 shrink-0 rounded-[9px]" />
           <div className="min-w-0 flex-1 space-y-1.5">
@@ -49,7 +49,7 @@ export function MailListSkeleton({ rows = 8 }: { rows?: number }) {
       {Array.from({ length: rows }, (_, i) => (
         <li
           key={i}
-          className="border-border/70 flex gap-3 border-b px-4 py-3.5"
+          className="flex gap-3 rounded-2xl px-3 py-3"
         >
           <Skeleton className="size-8 shrink-0 rounded-full" />
           <div className="min-w-0 flex-1 space-y-2">

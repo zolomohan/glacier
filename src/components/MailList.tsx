@@ -4,6 +4,7 @@ import { MessageSummary, relativeTime } from "@/lib/api";
 import { MailListSkeleton } from "@/components/ListSkeleton";
 import { SenderAvatar } from "@/components/SenderAvatar";
 import { cn } from "@/lib/utils";
+import { rowClass } from "@/lib/rows";
 
 /**
  * The middle column: one flush row per message, divided by hairlines — the same
@@ -46,21 +47,15 @@ export function MailList({
   }
 
   return (
-    <ul>
+    <ul className="space-y-0.5 px-2 py-1.5">
       {messages.map((m) => {
         const isSelected = selected === m.gmail_message_id;
         return (
-          <li key={m.gmail_message_id}>
+          <li key={m.gmail_message_id} className="animate-row-in">
             <button
               onClick={() => onSelect(m)}
-              className={cn(
-                "border-border/70 relative flex w-full gap-3 border-b px-4 py-3.5 text-left transition-colors",
-                isSelected ? "bg-accent" : "hover:bg-surface/70",
-              )}
+              className={rowClass(isSelected)}
             >
-              {isSelected && (
-                <span className="bg-primary absolute inset-y-2 left-0 w-[3px] rounded-r-full" />
-              )}
               <SenderAvatar
                 name={m.sender_name}
                 email={m.sender_email}
@@ -74,7 +69,7 @@ export function MailList({
                     {m.sender_name ?? m.sender_email}
                   </span>
                   {m.is_unread && (
-                    <span className="bg-primary size-2 shrink-0 self-center rounded-full" />
+                    <span className="bg-primary animate-pop-in size-2 shrink-0 self-center rounded-full" />
                   )}
                   <span
                     className={cn(

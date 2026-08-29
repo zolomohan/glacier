@@ -23,6 +23,7 @@ import {
 import { PaneHeader } from "@/components/PaneHeader";
 import { SectionCaption } from "@/components/SectionCaption";
 import { cn } from "@/lib/utils";
+import { rowClass } from "@/lib/rows";
 
 /**
  * The product's signature screen.
@@ -176,7 +177,7 @@ export function GatekeeperQueue({
             <SectionCaption
               icon={Globe}
               label={`@${domain}`}
-              className="bg-background/80 sticky top-0 z-10 backdrop-blur"
+              className="sticky top-0 z-10 bg-[var(--glass-bg-strong)] backdrop-blur"
               actions={
                 <span className="text-subtle flex items-center gap-2 text-[10.5px]">
                   <span className="tnum">{messages.toLocaleString()}</span>
@@ -190,7 +191,7 @@ export function GatekeeperQueue({
                 </span>
               }
             />
-            <ul className="pb-2">
+            <ul className="space-y-0.5 px-2 pb-2">
               {group.map((s) => (
                 <SenderRow
                   key={s.sender_email}
@@ -212,10 +213,10 @@ export function GatekeeperQueue({
               <SectionCaption
                 label="One sender each"
                 count={alone.length}
-                className="bg-background/80 sticky top-0 z-10 backdrop-blur"
+                className="sticky top-0 z-10 bg-[var(--glass-bg-strong)] backdrop-blur"
               />
             )}
-            <ul>
+            <ul className="space-y-0.5 px-2">
               {alone.map((s) => (
                 <SenderRow
                   key={s.sender_email}
@@ -249,15 +250,8 @@ function SenderRow({
   return (
     <li
       onClick={() => onSelect(s)}
-      className={cn(
-        "border-border/70 relative flex cursor-pointer items-center gap-3 border-b px-6 py-2.5 transition-colors",
-        selected ? "bg-accent" : "hover:bg-surface/70",
-        busy && "opacity-60",
-      )}
+      className={rowClass(selected, cn("animate-row-in", busy && "opacity-60"))}
     >
-      {selected && (
-        <span className="bg-primary absolute inset-y-1 left-0 w-[3px] rounded-r-full" />
-      )}
       <SenderAvatar
         name={s.sender_name}
         email={s.sender_email}

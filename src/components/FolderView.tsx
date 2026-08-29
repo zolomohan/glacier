@@ -6,7 +6,7 @@ import { SenderListSkeleton } from "@/components/ListSkeleton";
 import { SenderDetail } from "@/components/SenderDetail";
 import { PaneHeader } from "@/components/PaneHeader";
 import { applyDecision } from "@/lib/decisions";
-import { cn } from "@/lib/utils";
+import { rowClass } from "@/lib/rows";
 
 /**
  * A folder's contents, one row per sender rather than per message.
@@ -83,21 +83,16 @@ export function FolderSenderList({
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <ul className="pb-6">
+          <ul className="space-y-0.5 px-2 pb-6">
             {senders.map((s) => (
               <li
                 key={s.sender_email}
                 onClick={() => onSelect(s)}
-                className={cn(
-                  "border-border/70 relative flex cursor-pointer gap-3.5 border-b px-6 py-4 transition-colors",
-                  selected === s.sender_email
-                    ? "bg-accent"
-                    : "hover:bg-surface/70",
+                className={rowClass(
+                  selected === s.sender_email,
+                  "animate-row-in",
                 )}
               >
-                {selected === s.sender_email && (
-                  <span className="bg-primary absolute inset-y-2 left-0 w-[3px] rounded-r-full" />
-                )}
                 <SenderAvatar
                   name={s.sender_name}
                   email={s.sender_email}
@@ -123,11 +118,11 @@ export function FolderSenderList({
                           user has chosen to ignore, "anything new?" is the only
                           question the row has to answer at a glance. */}
                       {s.unread_count > 0 && (
-                        <span className="bg-primary text-primary-foreground tnum rounded-full px-2 py-0.5 text-[11px] font-semibold">
+                        <span className="bg-primary text-primary-foreground tnum animate-pop-in rounded-full px-2 py-0.5 text-[11px] font-semibold">
                           {s.unread_count.toLocaleString()} new
                         </span>
                       )}
-                      <span className="bg-secondary text-secondary-foreground tnum rounded-full px-2 py-0.5 text-[11px] font-semibold">
+                      <span className="bg-secondary text-secondary-foreground tnum animate-pop-in rounded-full px-2 py-0.5 text-[11px] font-semibold">
                         {s.message_count.toLocaleString()}
                       </span>
                       <span className="text-subtle text-[11.5px] whitespace-nowrap">
