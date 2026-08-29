@@ -1289,19 +1289,12 @@ impl Db {
         )? == 1)
     }
 
-    /// Messages for one screen of the app.
+    /// What belongs on one screen of the app, as a SQL predicate.
     ///
-    /// `Inbox`, `Gatekeeper` and the Gmail folders are all views over the same
-    /// table — placement decides the first two, Gmail's own labels the rest.
-    pub fn list_messages(
-        &self,
-        account_id: i64,
-        view: View,
-        query: Option<&str>,
-        unread_only: bool,
-        limit: i64,
-        offset: i64,
-    ) -> Result<Vec<MessageSummary>> {
+    /// Shared by the list and its count so the number over a screen cannot
+    /// disagree with the rows under it — they are one filter, written once.
+    /// `?1` is the account; every slot after it is the caller's.
+    fn message_predicate(&self, account_id: i64, view: View) -> Result<String> {
         // Gmail's labels stay authoritative for its own folders, so a message
         // the user trashed on their phone leaves these lists on next sync
         // without needing a placement of its own.
@@ -1337,24 +1330,54 @@ impl Db {
                 self.in_folder(account_id, id)?
             ),
         };
+        Ok(predicate)
+    }
 
-        // Search runs against the local cache only. Gmail's own search would be
-        // better, but it can't know a message's gatekeeper placement, so a
-        // remote hit would have nothing to render in these views.
-        let needle = query.map(|q| format!("%{}%", q.trim().to_lowercase()));
-        let search = if needle.is_some() {
-            "AND (LOWER(m.subject) LIKE ?4 OR LOWER(m.snippet) LIKE ?4
-                  OR LOWER(s.email) LIKE ?4 OR LOWER(COALESCE(s.display_name, '')) LIKE ?4)"
-        } else {
-            ""
-        };
+    /// Search runs against the local cache only. Gmail's own search would be
+    /// better, but it can't know a message's gatekeeper placement, so a remote
+    /// hit would have nothing to render in these views.
+    ///
+    /// `slot` is the parameter the caller has left free for the pattern.
+    fn search_clause(query: Option<&str>, slot: u8) -> (Option<String>, String) {
+        match query {
+            Some(q) => (
+                Some(format!("%{}%", q.trim().to_lowercase())),
+                format!(
+                    "AND (LOWER(m.subject) LIKE ?{slot} OR LOWER(m.snippet) LIKE ?{slot}
+                          OR LOWER(s.email) LIKE ?{slot}
+                          OR LOWER(COALESCE(s.display_name, '')) LIKE ?{slot})"
+                ),
+            ),
+            None => (None, String::new()),
+        }
+    }
+
+    /// Messages for one screen of the app, a page at a time.
+    ///
+    /// `Inbox`, `Gatekeeper` and the Gmail folders are all views over the same
+    /// table — placement decides the first two, Gmail's own labels the rest.
+    pub fn list_messages(
+        &self,
+        account_id: i64,
+        view: View,
+        query: Option<&str>,
+        unread_only: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<MessageSummary>> {
+        let predicate = self.message_predicate(account_id, view)?;
+        let (needle, search) = Self::search_clause(query, 4);
         let unread = if unread_only { "AND m.is_unread = 1" } else { "" };
 
+        // `id` breaks ties on the timestamp. A bulk send lands dozens of
+        // messages on the same second, and without a total order SQLite is free
+        // to shuffle them between queries — which, page by page, shows some
+        // twice and drops others entirely.
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS}
              FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
              WHERE m.account_id = ?1 AND {predicate} {unread} {search}
-             ORDER BY m.received_at DESC
+             ORDER BY m.received_at DESC, m.id DESC
              LIMIT ?2 OFFSET ?3"
         );
 
@@ -1364,6 +1387,34 @@ impl Db {
             None => stmt.query_map(params![account_id, limit, offset], map_message_row)?,
         };
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// How many messages that same screen holds in total.
+    ///
+    /// The list only ever fetches a page, so the number above it has to come
+    /// from the database — count the rows on screen and a mailbox of thousands
+    /// reads as however many happen to have been scrolled into view.
+    pub fn count_messages(
+        &self,
+        account_id: i64,
+        view: View,
+        query: Option<&str>,
+        unread_only: bool,
+    ) -> Result<i64> {
+        let predicate = self.message_predicate(account_id, view)?;
+        let (needle, search) = Self::search_clause(query, 2);
+        let unread = if unread_only { "AND m.is_unread = 1" } else { "" };
+
+        let sql = format!(
+            "SELECT COUNT(*)
+             FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
+             WHERE m.account_id = ?1 AND {predicate} {unread} {search}"
+        );
+
+        Ok(match &needle {
+            Some(n) => self.conn.query_row(&sql, params![account_id, n], |r| r.get(0))?,
+            None => self.conn.query_row(&sql, params![account_id], |r| r.get(0))?,
+        })
     }
 
     /// The Gatekeeper queue, one row per sender rather than per message.
@@ -1635,15 +1686,11 @@ impl Db {
     }
 
     pub fn unread_count(&self, account_id: i64, view: View) -> Result<i64> {
-        Ok(self
-            .list_messages(account_id, view, None, true, i64::MAX, 0)?
-            .len() as i64)
+        self.count_messages(account_id, view, None, true)
     }
 
     pub fn view_count(&self, account_id: i64, view: View) -> Result<i64> {
-        Ok(self
-            .list_messages(account_id, view, None, false, i64::MAX, 0)?
-            .len() as i64)
+        self.count_messages(account_id, view, None, false)
     }
 
     // ---- settings ----
@@ -2564,6 +2611,67 @@ mod tests {
         // Undo has to be able to bring it back out.
         db.set_message_trashed(account, &msg, false).unwrap();
         assert_eq!(db.view_count(account, View::Trash).unwrap(), 0);
+    }
+
+    /// The header's number and the rows under it are two queries, so they have
+    /// to be one filter. Counting a page's worth of rows would report 200 for
+    /// any mailbox larger than that.
+    #[test]
+    fn the_count_over_a_screen_matches_what_is_on_it() {
+        let (db, account) = db();
+        for i in 0..250 {
+            record(&db, account, &format!("s{i}@example.com"), "t1", 500 + i, Placement::Inbox);
+        }
+        // Somewhere else entirely, so a count that ignored the view would see it.
+        record(&db, account, "gated@example.com", "t2", 900, Placement::Gatekeeper);
+
+        assert_eq!(db.count_messages(account, View::Inbox, None, false).unwrap(), 250);
+        // The first page is all the list has; the count is not bounded by it.
+        let page = db
+            .list_messages(account, View::Inbox, None, false, 200, 0)
+            .unwrap();
+        assert_eq!(page.len(), 200);
+
+        // And it narrows with the screen's search box the same way the list does.
+        let hits = db
+            .list_messages(account, View::Inbox, Some("s7@"), false, 200, 0)
+            .unwrap();
+        assert_eq!(
+            db.count_messages(account, View::Inbox, Some("s7@"), false).unwrap(),
+            hits.len() as i64
+        );
+        assert_eq!(hits.len(), 1);
+    }
+
+    /// The inbox is paged in as you scroll, so the same list read a page at a
+    /// time has to add up to the list read whole. A bulk send lands many
+    /// messages on one timestamp, which is exactly where an unstable sort would
+    /// show some twice and lose others between pages.
+    #[test]
+    fn paging_the_inbox_covers_every_message_exactly_once() {
+        let (db, account) = db();
+        // All on the same second, so the timestamp alone can't order them.
+        for i in 0..10 {
+            record(&db, account, &format!("s{i}@example.com"), "t1", 500, Placement::Inbox);
+        }
+
+        let whole = db
+            .list_messages(account, View::Inbox, None, false, 100, 0)
+            .unwrap();
+        assert_eq!(whole.len(), 10);
+
+        let mut paged = Vec::new();
+        for page in 0..4 {
+            paged.extend(
+                db.list_messages(account, View::Inbox, None, false, 3, page * 3)
+                    .unwrap(),
+            );
+        }
+
+        let ids = |ms: &[MessageSummary]| {
+            ms.iter().map(|m| m.gmail_message_id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&paged), ids(&whole));
     }
 
     /// Clearing the rule clears the binning with it, so a sender returned to

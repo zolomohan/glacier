@@ -1,3 +1,5 @@
+import { Loader2 } from "lucide-react";
+
 import { MessageSummary, relativeTime } from "@/lib/api";
 import { MailListSkeleton } from "@/components/ListSkeleton";
 import { SenderAvatar } from "@/components/SenderAvatar";
@@ -24,11 +26,14 @@ export function MailList({
   messages,
   selected,
   onSelect,
+  loadingMore = false,
 }: {
   /** Null while the first fetch for this screen is in flight. */
   messages: MessageSummary[] | null;
   selected: string | null;
   onSelect: (m: MessageSummary) => void;
+  /** A further page is on its way in; see the scroll handler in App. */
+  loadingMore?: boolean;
 }) {
   if (messages === null) return <MailListSkeleton />;
 
@@ -94,6 +99,12 @@ export function MailList({
           </li>
         );
       })}
+      {loadingMore && (
+        <li className="text-subtle flex items-center justify-center gap-2 py-4 text-[12px]">
+          <Loader2 className="size-3.5 animate-spin" />
+          Loading more
+        </li>
+      )}
     </ul>
   );
 }

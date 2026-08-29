@@ -460,6 +460,34 @@ pub async fn list_messages(
     }
 }
 
+/// How many messages the same screen holds, under the same search and filter.
+///
+/// The list is paged, so its length is only what has been scrolled in; the
+/// header needs the real total from the start.
+#[tauri::command]
+pub async fn count_messages(
+    state: tauri::State<'_, AppState>,
+    view: View,
+    query: Option<String>,
+    unread_only: Option<bool>,
+) -> CmdResult<i64> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let db = state.db.lock().unwrap();
+    let query = query.filter(|q| !q.trim().is_empty());
+    match db.count_messages(
+        session.account_id,
+        view,
+        query.as_deref(),
+        unread_only.unwrap_or(false),
+    ) {
+        Ok(n) => Ok(n),
+        Err(e) => fail(e),
+    }
+}
+
 #[tauri::command]
 pub async fn counts(state: tauri::State<'_, AppState>) -> CmdResult<Counts> {
     let session = match state.session().await {

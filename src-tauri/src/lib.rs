@@ -38,6 +38,7 @@ pub fn run() {
             commands::current_account,
             commands::sync_now,
             commands::list_messages,
+            commands::count_messages,
             commands::counts,
             commands::list_gatekeeper_senders,
             commands::get_message_body,

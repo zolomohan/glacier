@@ -72,6 +72,12 @@ const SIDEBAR_MAX = 340;
 /** Narrower than this and the sidebar shows icons only. */
 const COLLAPSE_AT = 110;
 
+/** How many messages a mail screen fetches at a time. The list pages in as you
+    scroll rather than loading a whole mailbox up front — a real inbox runs to
+    tens of thousands of messages, and the first screenful is what you need
+    fast. */
+const PAGE_SIZE = 200;
+
 /** Whether the sidebar was left collapsed, read at module load so the first
     paint is already the remembered shape rather than snapping after mount.
     The widths themselves are restored by `useDefaultLayout`. */
@@ -158,6 +164,14 @@ export default function App() {
   // whole point: [] is an answer ("nobody is knocking"), null is not one yet,
   // and the screens used to show the empty state for both.
   const [messages, setMessages] = useState<MessageSummary[] | null>(null);
+  // How many messages the current screen holds in total, which its paged-in
+  // list can't say — counted by the database under the same view, search and
+  // filter. Null until that count lands.
+  const [total, setTotal] = useState<number | null>(null);
+  // Whether the last page came back full, i.e. there is more to fetch. Only
+  // ever a guess about the next page, which is all an infinite list needs.
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [senders, setSenders] = useState<SenderSummary[] | null>(null);
   const [rules, setRules] = useState<RuleEntry[] | null>(null);
   const [ruleSel, setRuleSel] = useState<RuleEntry | null>(null);
@@ -191,6 +205,15 @@ export default function App() {
   const accountRef = useRef(account?.email);
   accountRef.current = account?.email;
 
+  // How much of the current screen has been paged in, read by `refresh` so a
+  // reload after a decision refetches everything you had scrolled to rather
+  // than yanking the list back to the first page. A ref, not state: `refresh`
+  // would otherwise be rebuilt on every append and re-fire the effect that
+  // calls it.
+  const loadedRef = useRef(0);
+  loadedRef.current = messages?.length ?? 0;
+  const fetchingRef = useRef(false);
+
   const syncing = !!account && syncingAccounts.includes(account.email);
 
   const isRules = (RULE_SCREENS as readonly string[]).includes(view);
@@ -204,6 +227,8 @@ export default function App() {
   // with a skeleton every time you type is worse than a stale row for 200ms.
   useEffect(() => {
     setMessages(null);
+    setTotal(null);
+    setHasMore(false);
     setSenders(null);
     setRules(null);
     setInboxSenders([]);
@@ -253,14 +278,59 @@ export default function App() {
           cur ? (rows.find((r) => r.target === cur.target) ?? null) : null,
         );
       } else {
-        setMessages(
-          await api.listMessages(viewOf(view), { query: search, unreadOnly }),
-        );
+        // Round up to a whole page so the refetch lines up with the pages
+        // already on screen, and so the "is there more" test below stays a
+        // question about a full page rather than a partly-consumed one.
+        const pages = Math.max(1, Math.ceil(loadedRef.current / PAGE_SIZE));
+        const limit = pages * PAGE_SIZE;
+        // Together, so the header's number and the rows under it describe the
+        // same mailbox rather than two moments a round trip apart.
+        const [rows, n] = await Promise.all([
+          api.listMessages(viewOf(view), { query: search, unreadOnly, limit }),
+          api.countMessages(viewOf(view), { query: search, unreadOnly }),
+        ]);
+        setMessages(rows);
+        setTotal(n);
+        setHasMore(rows.length === limit);
       }
     } catch (e) {
       toast.error(String(e));
     }
   }, [view, search, unreadOnly, isRules, openFolderId]);
+
+  /** Appends the next page when the list is scrolled near its end. */
+  const loadMore = useCallback(async () => {
+    // A ref, not the `loadingMore` flag: scroll events arrive faster than React
+    // re-renders, so two in the same frame would both see the stale `false` and
+    // fetch the same page twice.
+    if (fetchingRef.current || !hasMore) return;
+    fetchingRef.current = true;
+    setLoadingMore(true);
+    const offset = loadedRef.current;
+    try {
+      const rows = await api.listMessages(viewOf(view), {
+        query: search,
+        unreadOnly,
+        limit: PAGE_SIZE,
+        offset,
+      });
+      setMessages((cur) => {
+        // The list moved under this page while it was in flight — a refresh
+        // landed, or the screen changed. Its rows belong to a list that is no
+        // longer there, so drop them; `hasMore` below still holds for whatever
+        // replaced it.
+        if (!cur || cur.length !== offset) return cur;
+        const seen = new Set(cur.map((m) => m.gmail_message_id));
+        return [...cur, ...rows.filter((m) => !seen.has(m.gmail_message_id))];
+      });
+      setHasMore(rows.length === PAGE_SIZE);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      fetchingRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [view, search, unreadOnly, hasMore]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -286,6 +356,8 @@ export default function App() {
       setSenderSel(null);
       setRuleSel(null);
       setMessages(null);
+      setTotal(null);
+      setHasMore(false);
       setSenders(null);
       setRules(null);
       setInboxSenders([]);
@@ -778,10 +850,13 @@ export default function App() {
                 subtitle={
                   messages && (
                     <>
+                      {/* The whole screen's count, not the page of it that has
+                          been scrolled in. Falls back to what is loaded for the
+                          instant before the count lands. */}
                       <span className="tnum">
-                        {messages.length.toLocaleString()}
+                        {(total ?? messages.length).toLocaleString()}
                       </span>{" "}
-                      {messages.length === 1 ? "message" : "messages"}
+                      {(total ?? messages.length) === 1 ? "message" : "messages"}
                       {search && " matching"}
                     </>
                   )
@@ -807,11 +882,21 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <div
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  // A screenful of slack, so the next page is usually already
+                  // in place by the time you reach the end of this one.
+                  if (el.scrollHeight - el.scrollTop - el.clientHeight < 600)
+                    void loadMore();
+                }}
+              >
                 <MailList
                   messages={messages}
                   selected={selected?.gmail_message_id ?? null}
                   onSelect={open}
+                  loadingMore={loadingMore}
                 />
               </div>
             </Tabs>

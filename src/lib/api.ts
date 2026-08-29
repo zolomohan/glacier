@@ -249,6 +249,16 @@ export const api = {
       limit: opts.limit ?? 200,
       offset: opts.offset ?? 0,
     }),
+  /** The full size of a mail screen, which its paged-in list can't tell you. */
+  countMessages: (
+    view: View,
+    opts: { query?: string; unreadOnly?: boolean } = {},
+  ) =>
+    invoke<number>("count_messages", {
+      view,
+      query: opts.query ?? null,
+      unreadOnly: opts.unreadOnly ?? false,
+    }),
   listGatekeeperSenders: (limit = 500) =>
     invoke<SenderSummary[]>("list_gatekeeper_senders", { limit }),
   /** Senders reaching the inbox on inferred trust, with no rule of their own. */
