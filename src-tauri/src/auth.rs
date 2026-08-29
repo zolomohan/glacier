@@ -219,6 +219,30 @@ impl TokenStore {
             Err(e) => Err(e).context("removing the refresh token from the keychain"),
         }
     }
+
+    /// Rewrites the entry from scratch, so the keychain's list of who may read
+    /// it names *this* build.
+    ///
+    /// macOS decides that list when an item is created and identifies the apps
+    /// on it by code signature, not by path. An entry written by an earlier,
+    /// differently-signed build therefore lists a stranger, and every read
+    /// prompts for the login password. Saving over it does not help: that is a
+    /// `SecItemUpdate`, which leaves the list alone. Only deleting the item and
+    /// adding it back replaces it — with the running app as the app that
+    /// created it.
+    ///
+    /// The read below is the last prompt the user should see; everything after
+    /// it is the app reading an entry it owns.
+    ///
+    /// Returns whether there was anything to rewrite.
+    pub fn reseat(email: &str) -> Result<bool> {
+        let Some(token) = TokenStore::refresh_token(email)? else {
+            return Ok(false);
+        };
+        TokenStore::delete(email)?;
+        TokenStore::save_refresh_token(email, &token)?;
+        Ok(true)
+    }
 }
 
 // ---- the flow ----

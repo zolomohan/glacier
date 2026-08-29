@@ -8,11 +8,16 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
-use crate::auth::AuthClient;
+use crate::auth::{AuthClient, TokenStore};
 use crate::db::{Db, Folder, MessageSummary, RuleEntry, SenderSummary, View};
 use crate::gmail::{label, GmailClient, GATEKEEPER_LABEL};
 use crate::model::{Address, GatekeeperMode, Placement, RuleStatus, SenderStatus};
 use crate::sync::{Progress, SyncEngine, SyncReport};
+
+/// Bumped whenever the app's code-signing identity changes, which is what
+/// invalidates the keychain's record of who may read its entries. See
+/// `AppState::reseat_keychain`.
+const KEYCHAIN_GENERATION: &str = "signed-dev-cert";
 
 /// Tauri needs errors it can serialise, and the UI needs a sentence rather
 /// than a debug dump.
@@ -74,6 +79,8 @@ impl AppState {
     /// Makes one account the live session, trading its keychain refresh token
     /// for an access token.
     async fn open(&self, account_id: i64, email: String) -> Result<Option<Arc<Session>>> {
+        self.reseat_keychain(&email);
+
         let token = match self.auth.refresh(&email).await {
             Ok(token) => token,
             Err(e) => {
@@ -123,6 +130,35 @@ impl AppState {
         });
         *self.session.lock().await = Some(session.clone());
         Ok(Some(session))
+    }
+
+    /// Hands the refresh token back to the keychain under the app's current
+    /// signature, once, so the password prompt stops coming back.
+    ///
+    /// A keychain entry remembers which app may read it as of the moment it was
+    /// written. Change how the app is signed — as this one did when dev builds
+    /// started being signed with a stable certificate — and every entry written
+    /// before that names an app macOS no longer recognises, so it asks the user
+    /// to authorise each read. Rewriting the entry is what re-establishes it;
+    /// see `TokenStore::reseat`.
+    ///
+    /// Best effort in both directions: a failure here is a prompt, not a broken
+    /// launch, so it neither stops the login nor records the generation — the
+    /// next launch tries again.
+    fn reseat_keychain(&self, email: &str) {
+        let done = { self.db.lock().unwrap().keychain_generation() };
+        if matches!(done, Ok(Some(ref g)) if g == KEYCHAIN_GENERATION) {
+            return;
+        }
+        match TokenStore::reseat(email) {
+            Ok(_) => {
+                let db = self.db.lock().unwrap();
+                if let Err(e) = db.set_keychain_generation(KEYCHAIN_GENERATION) {
+                    tracing::warn!("could not record the keychain generation: {e:#}");
+                }
+            }
+            Err(e) => tracing::warn!("could not re-seat the keychain entry for {email}: {e:#}"),
+        }
     }
 }
 

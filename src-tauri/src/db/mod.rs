@@ -376,6 +376,19 @@ impl Db {
         Ok(())
     }
 
+    /// Which signing identity the keychain entries were last written under.
+    ///
+    /// Not the identity itself — just a marker the app bumps when it changes,
+    /// so the one-time rewrite in `AppState::open` runs once and then stops.
+    /// See `TokenStore::reseat`.
+    pub fn keychain_generation(&self) -> Result<Option<String>> {
+        self.setting("keychain_generation")
+    }
+
+    pub fn set_keychain_generation(&self, generation: &str) -> Result<()> {
+        self.set_setting("keychain_generation", generation)
+    }
+
     pub fn set_history_id(&self, account_id: i64, history_id: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE accounts SET history_id = ?2, updated_at = ?3 WHERE id = ?1",
