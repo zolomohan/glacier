@@ -120,6 +120,8 @@ fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
 pub struct AccountRow {
     pub id: i64,
     pub email: String,
+    pub display_name: Option<String>,
+    pub picture_url: Option<String>,
     pub initial_sync_done: bool,
 }
 
@@ -298,16 +300,46 @@ impl Db {
     /// Every connected account, for the switcher.
     pub fn list_accounts(&self) -> Result<Vec<AccountRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, email, initial_sync_done FROM accounts ORDER BY created_at ASC",
+            "SELECT id, email, display_name, picture_url, initial_sync_done
+             FROM accounts ORDER BY created_at ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(AccountRow {
-                id: r.get(0)?,
-                email: r.get(1)?,
-                initial_sync_done: r.get::<_, i64>(2)? == 1,
-            })
-        })?;
+        let rows = stmt.query_map([], account_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// One account by id, for the commands that report on the live session.
+    pub fn account(&self, account_id: i64) -> Result<Option<AccountRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, email, display_name, picture_url, initial_sync_done
+                 FROM accounts WHERE id = ?1",
+                params![account_id],
+                account_row,
+            )
+            .optional()?)
+    }
+
+    /// Records the name and picture Google gave for an account.
+    ///
+    /// `COALESCE` rather than a plain assignment: the profile fetch is best
+    /// effort, and a launch where it failed must leave the picture from the
+    /// last one that worked rather than blanking the switcher.
+    pub fn set_account_profile(
+        &self,
+        account_id: i64,
+        display_name: Option<&str>,
+        picture_url: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts
+                SET display_name = COALESCE(?2, display_name),
+                    picture_url  = COALESCE(?3, picture_url),
+                    updated_at   = ?4
+              WHERE id = ?1",
+            params![account_id, display_name, picture_url, now_ms()],
+        )?;
+        Ok(())
     }
 
     pub fn account_id_for(&self, email: &str) -> Result<Option<i64>> {
@@ -1634,6 +1666,14 @@ impl Db {
 /// exists, so a new column on an existing install needs an explicit ALTER. Each
 /// step checks for its own effect first, so this is safe to run on every open.
 fn migrate(conn: &Connection) -> Result<()> {
+    if !column_exists(conn, "accounts", "display_name")? {
+        conn.execute("ALTER TABLE accounts ADD COLUMN display_name TEXT", [])?;
+    }
+
+    if !column_exists(conn, "accounts", "picture_url")? {
+        conn.execute("ALTER TABLE accounts ADD COLUMN picture_url TEXT", [])?;
+    }
+
     if !column_exists(conn, "accounts", "gatekeeper_mode")? {
         conn.execute(
             "ALTER TABLE accounts ADD COLUMN gatekeeper_mode TEXT NOT NULL DEFAULT 'balanced'",
@@ -1713,6 +1753,17 @@ fn migrate(conn: &Connection) -> Result<()> {
         [],
     )?;
     Ok(())
+}
+
+/// Shared by `list_accounts` and `account`, which select the same columns.
+fn account_row(r: &rusqlite::Row) -> rusqlite::Result<AccountRow> {
+    Ok(AccountRow {
+        id: r.get(0)?,
+        email: r.get(1)?,
+        display_name: r.get(2)?,
+        picture_url: r.get(3)?,
+        initial_sync_done: r.get::<_, i64>(4)? == 1,
+    })
 }
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {

@@ -67,14 +67,20 @@ export function SenderAvatar({
   name,
   email,
   domain,
+  photo,
   size = "md",
+  shape = "squircle",
   brand = true,
   className,
 }: {
   name: string | null;
   email: string;
   domain?: string;
+  /** A picture of this person — a Google profile photo. Beats the brand icon. */
+  photo?: string | null;
   size?: keyof typeof SIZES;
+  /** Circle for a person's own account, squircle for a sender in a list. */
+  shape?: "squircle" | "circle";
   brand?: boolean;
   className?: string;
 }) {
@@ -86,13 +92,16 @@ export function SenderAvatar({
 
   const host = domain || email.split("@")[1] || "";
   const [bg, fg] = PALETTE[hash(email) % PALETTE.length];
-  const showBrand = brand && host && !failed;
+  // A photo is of the person themselves, so it outranks their domain's logo.
+  const showPhoto = !!photo && !failed;
+  const showBrand = !showPhoto && brand && host && !failed;
 
   return (
     <div
       className={cn(
         "relative grid shrink-0 place-items-center overflow-hidden font-semibold select-none",
         SIZES[size],
+        shape === "circle" && "rounded-full",
         className,
       )}
       style={{ background: bg, color: fg }}
@@ -100,6 +109,23 @@ export function SenderAvatar({
       <span className={cn("transition-opacity", loaded && "opacity-0")}>
         {initials(name, email)}
       </span>
+
+      {showPhoto && (
+        <img
+          src={photo}
+          alt=""
+          loading="lazy"
+          // Google serves these from a public CDN; there is no reason to tell
+          // it which app window is asking.
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => setFailed(true)}
+          className={cn(
+            "absolute inset-0 size-full object-cover transition-opacity duration-200",
+            loaded ? "opacity-100" : "opacity-0",
+          )}
+        />
+      )}
 
       {showBrand && (
         <img

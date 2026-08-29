@@ -8,6 +8,11 @@ CREATE TABLE IF NOT EXISTS accounts (
     id                INTEGER PRIMARY KEY,
     email             TEXT    NOT NULL UNIQUE,
     canonical_email   TEXT    NOT NULL,
+    -- How Google describes the account holder: their name and the URL of their
+    -- profile picture. Cosmetic, and NULL for any account connected before the
+    -- profile scope was asked for, so nothing may depend on either being set.
+    display_name      TEXT,
+    picture_url       TEXT,
     -- Cursor for incremental sync (§7). NULL until the first full import ends.
     history_id        TEXT,
     initial_sync_done INTEGER NOT NULL DEFAULT 0,

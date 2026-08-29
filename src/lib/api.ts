@@ -53,6 +53,9 @@ export type Reason =
 
 export interface AccountInfo {
   email: string;
+  /** From the Google profile; null for accounts connected without that scope. */
+  display_name: string | null;
+  picture_url: string | null;
   initial_sync_done: boolean;
   is_active: boolean;
 }

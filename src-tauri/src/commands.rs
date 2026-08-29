@@ -85,7 +85,31 @@ impl AppState {
         };
 
         let gmail = Arc::new(GmailClient::new(email.clone(), self.auth.clone())?);
-        gmail.set_access_token(token).await;
+        gmail.set_access_token(token.clone()).await;
+
+        // Keep the switcher's picture current, off the launch path: the profile
+        // is worth a round trip but not one the user waits behind, and an
+        // account authorized before this app asked for the profile scope will
+        // simply never answer.
+        {
+            let db = self.db.clone();
+            let auth = self.auth.clone();
+            let access_token = token.token.clone();
+            tokio::spawn(async move {
+                let profile = auth.fetch_profile(&access_token).await;
+                if profile.display_name.is_none() && profile.picture_url.is_none() {
+                    return;
+                }
+                let db = db.lock().unwrap();
+                if let Err(e) = db.set_account_profile(
+                    account_id,
+                    profile.display_name.as_deref(),
+                    profile.picture_url.as_deref(),
+                ) {
+                    tracing::warn!("could not save the profile for account {account_id}: {e:#}");
+                }
+            });
+        }
 
         {
             let db = self.db.lock().unwrap();
@@ -105,8 +129,22 @@ impl AppState {
 #[derive(Debug, Serialize)]
 pub struct AccountInfo {
     pub email: String,
+    pub display_name: Option<String>,
+    pub picture_url: Option<String>,
     pub initial_sync_done: bool,
     pub is_active: bool,
+}
+
+impl AccountInfo {
+    fn from_row(row: crate::db::AccountRow, is_active: bool) -> AccountInfo {
+        AccountInfo {
+            email: row.email,
+            display_name: row.display_name,
+            picture_url: row.picture_url,
+            initial_sync_done: row.initial_sync_done,
+            is_active,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -149,10 +187,19 @@ pub async fn connect_account(
 
     let account_id = {
         let db = state.db.lock().unwrap();
-        match db.upsert_account(&address) {
+        let id = match db.upsert_account(&address) {
             Ok(id) => id,
             Err(e) => return fail(e),
+        };
+        // Cosmetic, so a failure here must not cost the user their connect.
+        if let Err(e) = db.set_account_profile(
+            id,
+            connected.profile.display_name.as_deref(),
+            connected.profile.picture_url.as_deref(),
+        ) {
+            tracing::warn!("could not save the profile for {}: {e:#}", connected.email);
         }
+        id
     };
 
     let gmail = match GmailClient::new(connected.email.clone(), auth) {
@@ -174,6 +221,8 @@ pub async fn connect_account(
 
     Ok(AccountInfo {
         email: connected.email,
+        display_name: connected.profile.display_name,
+        picture_url: connected.profile.picture_url,
         initial_sync_done: false,
         is_active: true,
     })
@@ -187,10 +236,9 @@ pub async fn list_accounts(state: tauri::State<'_, AppState>) -> CmdResult<Vec<A
     match db.list_accounts() {
         Ok(rows) => Ok(rows
             .into_iter()
-            .map(|r| AccountInfo {
-                is_active: Some(&r.email) == active.as_ref(),
-                email: r.email,
-                initial_sync_done: r.initial_sync_done,
+            .map(|r| {
+                let is_active = Some(&r.email) == active.as_ref();
+                AccountInfo::from_row(r, is_active)
             })
             .collect()),
         Err(e) => fail(e),
@@ -218,11 +266,14 @@ pub async fn switch_account(
     *state.session.lock().await = None;
 
     match state.open(account_id, email.clone()).await {
-        Ok(Some(_)) => Ok(AccountInfo {
-            email,
-            initial_sync_done: true,
-            is_active: true,
-        }),
+        Ok(Some(_)) => {
+            let row = { state.db.lock().unwrap().account(account_id) };
+            match row {
+                Ok(Some(row)) => Ok(AccountInfo::from_row(row, true)),
+                Ok(None) => Err(format!("{email} isn't connected.")),
+                Err(e) => fail(e),
+            }
+        }
         Ok(None) => Err(format!(
             "Your saved sign-in for {email} has expired. Connect it again."
         )),
@@ -284,19 +335,11 @@ pub async fn current_account(state: tauri::State<'_, AppState>) -> CmdResult<Opt
         Err(_) => return Ok(None),
     };
     let db = state.db.lock().unwrap();
-    let done: i64 = db
-        .conn()
-        .query_row(
-            "SELECT initial_sync_done FROM accounts WHERE id = ?1",
-            rusqlite::params![session.account_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    Ok(Some(AccountInfo {
-        email: session.email.clone(),
-        initial_sync_done: done == 1,
-        is_active: true,
-    }))
+    match db.account(session.account_id) {
+        Ok(Some(row)) => Ok(Some(AccountInfo::from_row(row, true))),
+        Ok(None) => Ok(None),
+        Err(e) => fail(e),
+    }
 }
 
 // ---- sync ----

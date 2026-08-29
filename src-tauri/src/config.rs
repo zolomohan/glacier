@@ -23,6 +23,24 @@ pub const GMAIL_SCOPE: &str = "https://mail.google.com/";
 /// (§16).
 pub const GMAIL_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
 
+/// The user's own Google profile: their name and their picture, nothing else.
+///
+/// Gmail's profile endpoint returns an address and message counts and no
+/// picture, so the face in the account switcher has to come from here. It is
+/// read-only and grants nothing over the mailbox.
+pub const PROFILE_SCOPE: &str = "https://www.googleapis.com/auth/userinfo.profile";
+
+/// What a normal connect asks for: the mailbox, plus who it belongs to.
+///
+/// Written out rather than joined at runtime because a scope string is part of
+/// what the user consents to, and it should be readable here exactly as Google
+/// will show it.
+pub const CONNECT_SCOPE: &str = concat!(
+    "https://mail.google.com/",
+    " ",
+    "https://www.googleapis.com/auth/userinfo.profile"
+);
+
 #[derive(Debug, Clone)]
 pub struct OAuthConfig {
     pub client_id: String,

@@ -36,14 +36,16 @@ export function AccountSwitcher({
         <button
           disabled={busy}
           className={cn(
-            "hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-1.5 transition-colors disabled:opacity-60",
+            "hover:bg-foreground/5 flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors disabled:opacity-60",
             collapsed && "justify-center px-0",
           )}
         >
           <SenderAvatar
-            name={null}
+            name={active.display_name}
             email={active.email}
+            photo={active.picture_url}
             size="sm"
+            shape="circle"
             brand={false}
           />
           {!collapsed && (
@@ -74,9 +76,11 @@ export function AccountSwitcher({
               className="gap-2"
             >
               <SenderAvatar
-                name={null}
+                name={a.display_name}
                 email={a.email}
+                photo={a.picture_url}
                 size="sm"
+                shape="circle"
                 brand={false}
               />
               <span className="min-w-0 flex-1 truncate">{a.email}</span>

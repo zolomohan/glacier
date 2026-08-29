@@ -20,12 +20,13 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::config::{OAuthConfig, GMAIL_SCOPE};
+use crate::config::{OAuthConfig, CONNECT_SCOPE};
 
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const PROFILE_ENDPOINT: &str = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
+const USERINFO_ENDPOINT: &str = "https://www.googleapis.com/oauth2/v3/userinfo";
 
 /// Keychain service name. Entries are keyed by account email under it.
 const KEYCHAIN_SERVICE: &str = "co.drivea.who-dis.refresh-token";
@@ -56,6 +57,18 @@ impl AccessToken {
 pub struct ConnectedAccount {
     pub email: String,
     pub access_token: AccessToken,
+    pub profile: UserProfile,
+}
+
+/// Who the mailbox belongs to, as Google describes them.
+///
+/// Both fields are optional and both are decoration: a connect that only got
+/// the mailbox scope — a read-only preview, or an account authorized before
+/// this app asked for the profile — still works, it just shows initials.
+#[derive(Debug, Clone, Default)]
+pub struct UserProfile {
+    pub display_name: Option<String>,
+    pub picture_url: Option<String>,
 }
 
 // ---- PKCE ----
@@ -224,6 +237,14 @@ struct ProfileResponse {
     email_address: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct UserInfoResponse {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
 pub struct AuthClient {
     config: OAuthConfig,
     http: reqwest::Client,
@@ -247,7 +268,7 @@ impl AuthClient {
         &self,
         open_browser: impl FnOnce(String) -> Result<()> + Send,
     ) -> Result<ConnectedAccount> {
-        self.connect_with_scope(GMAIL_SCOPE, open_browser).await
+        self.connect_with_scope(CONNECT_SCOPE, open_browser).await
     }
 
     /// As `connect`, but requests a specific scope. See `GMAIL_READONLY_SCOPE`.
@@ -302,11 +323,15 @@ impl AuthClient {
             token: tokens.access_token,
         };
         let email = self.fetch_email(&access_token.token).await?;
+        // Best effort: a scope that didn't include the profile is a mailbox
+        // without a face, not a failed connect.
+        let profile = self.fetch_profile(&access_token.token).await;
         TokenStore::save_refresh_token(&email, &refresh_token)?;
 
         Ok(ConnectedAccount {
             email,
             access_token,
+            profile,
         })
     }
 
@@ -401,6 +426,41 @@ impl AuthClient {
         Ok(res.json::<ProfileResponse>().await?.email_address)
     }
 
+    /// The account's display name and picture, for the switcher.
+    ///
+    /// Never fails the caller: without `PROFILE_SCOPE` Google answers 403, and
+    /// an account with no picture set answers with the field absent. Both mean
+    /// the same thing here — fall back to initials.
+    pub async fn fetch_profile(&self, access_token: &str) -> UserProfile {
+        let res = match self
+            .http
+            .get(USERINFO_ENDPOINT)
+            .bearer_auth(access_token)
+            .send()
+            .await
+        {
+            Ok(res) if res.status().is_success() => res,
+            Ok(res) => {
+                tracing::debug!("no Google profile available ({})", res.status());
+                return UserProfile::default();
+            }
+            Err(e) => {
+                tracing::debug!("could not read the Google profile: {e}");
+                return UserProfile::default();
+            }
+        };
+        match res.json::<UserInfoResponse>().await {
+            Ok(info) => UserProfile {
+                display_name: info.name.filter(|n| !n.trim().is_empty()),
+                picture_url: info.picture.filter(|p| !p.trim().is_empty()),
+            },
+            Err(e) => {
+                tracing::debug!("could not parse the Google profile: {e}");
+                UserProfile::default()
+            }
+        }
+    }
+
     async fn parse_token_response(&self, res: reqwest::Response) -> Result<TokenResponse> {
         let status = res.status();
         let body = res.text().await.unwrap_or_default();
@@ -457,6 +517,7 @@ async fn await_redirect(listener: &TcpListener) -> Result<Redirect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{GMAIL_SCOPE, PROFILE_SCOPE};
 
     #[test]
     fn pkce_challenge_is_the_s256_of_the_verifier() {
@@ -564,6 +625,15 @@ mod tests {
     #[test]
     fn the_configured_scope_is_the_one_the_user_chose() {
         assert_eq!(GMAIL_SCOPE, "https://mail.google.com/");
+    }
+
+    #[test]
+    fn a_normal_connect_asks_for_the_mailbox_and_the_profile() {
+        assert!(CONNECT_SCOPE.starts_with(GMAIL_SCOPE));
+        assert!(CONNECT_SCOPE.contains(PROFILE_SCOPE));
+        // Scopes are space-separated; a missing space would ask for one
+        // nonsense scope and Google would reject the whole consent.
+        assert_eq!(CONNECT_SCOPE.split(' ').count(), 2);
     }
 
     #[test]
