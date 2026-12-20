@@ -7,18 +7,23 @@ import {
   Folder as FolderIcon,
   FolderPlus,
   Inbox,
+  Layers,
   Loader2,
   RefreshCw,
   Search,
   Send,
+  Settings as SettingsIcon,
   ShieldBan,
   ShieldCheck,
   ShieldQuestion,
+  Sparkles,
+  Tag,
   Trash2,
 } from "lucide-react";
 import {
   api,
   AccountInfo,
+  AiInfo,
   Folder,
   RuleEntry,
   Counts,
@@ -43,6 +48,7 @@ import { GatekeeperDetail } from "@/components/GatekeeperDetail";
 import { AllowedDetail, BlockedDetail, RuleList } from "@/components/RulesView";
 import { FolderDetail, FolderSenderList } from "@/components/FolderView";
 import { AccountSwitcher } from "@/components/AccountSwitcher";
+import { SettingsView } from "@/components/SettingsView";
 import {
   HEADER_ROW,
   HEADER_TOP,
@@ -73,6 +79,9 @@ const SIDEBAR_MIN = 56;
 const SIDEBAR_MAX = 340;
 /** Narrower than this and the sidebar shows icons only. */
 const COLLAPSE_AT = 110;
+
+/** How often mail is fetched and triaged while the app is open. */
+const BACKGROUND_SYNC_MS = 3 * 60 * 1000;
 
 /** How many messages a mail screen fetches at a time. The list pages in as you
     scroll rather than loading a whole mailbox up front — a real inbox runs to
@@ -109,6 +118,7 @@ type Screen =
   | Exclude<View, { folder: number }>
   | "blocked"
   | "allowed"
+  | "settings"
   | `folder:${number}`;
 
 function folderScreen(id: number): Screen {
@@ -131,7 +141,9 @@ function viewOf(screen: Screen): View {
 const RULE_SCREENS = ["allowed", "blocked"] as const;
 
 const PRIMARY: { view: Screen; title: string; icon: typeof Inbox }[] = [
-  { view: "inbox", title: "Inbox", icon: Inbox },
+  { view: "important", title: "Important", icon: Inbox },
+  { view: "other", title: "Other", icon: Layers },
+  { view: "promotions", title: "Promotions", icon: Tag },
   { view: "gatekeeper", title: "Gatekeeper", icon: ShieldQuestion },
   { view: "drafts", title: "Drafts", icon: FileEdit },
   { view: "sent", title: "Sent", icon: Send },
@@ -143,10 +155,18 @@ const PRIMARY: { view: Screen; title: string; icon: typeof Inbox }[] = [
 const SECONDARY: { view: Screen; title: string; icon: typeof Inbox }[] = [
   { view: "allowed", title: "Allowed", icon: ShieldCheck },
   { view: "blocked", title: "Blocked", icon: ShieldBan },
+  { view: "settings", title: "Settings", icon: SettingsIcon },
 ];
+
+/** The screens Claude's triage fills. */
+const TRIAGE_SCREENS: readonly string[] = ["important", "other", "promotions"];
 
 const TITLES: Record<string, string> = {
   inbox: "Inbox",
+  important: "Important",
+  other: "Other",
+  promotions: "Promotions",
+  settings: "Settings",
   gatekeeper: "Gatekeeper",
   blocked: "Blocked",
   allowed: "Allowed",
@@ -161,7 +181,7 @@ export default function App() {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [switching, setSwitching] = useState(false);
-  const [view, setView] = useState<Screen>("inbox");
+  const [view, setView] = useState<Screen>("important");
   // Null until the current screen's first fetch lands. The distinction is the
   // whole point: [] is an answer ("nobody is knocking"), null is not one yet,
   // and the screens used to show the empty state for both.
@@ -201,6 +221,10 @@ export default function App() {
   });
   const [mode, setMode] = useState<GatekeeperMode>("balanced");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  // Null until the first check lands. Claude's connection is per Mac, not per
+  // mailbox, so it doesn't follow an account switch.
+  const [ai, setAi] = useState<AiInfo | null>(null);
+  const claudeConnected = !!ai?.source;
   const [search, setSearch] = useState("");
 
   // Read inside async callbacks that may outlive the account they started under.
@@ -217,12 +241,25 @@ export default function App() {
   const fetchingRef = useRef(false);
 
   const syncing = !!account && syncingAccounts.includes(account.email);
+  // Which mailboxes have a sync in flight, readable without waiting a render.
+  const syncingRef = useRef(new Set<string>());
+
+  // New mail is fetched and triaged in the background, so it's sorted by the
+  // time you look rather than when you press Sync. The latest `sync` is read
+  // through a ref so the timer isn't reset on every render.
+  const syncFn = useRef<(quiet?: boolean) => Promise<void>>(async () => {});
+  useEffect(() => {
+    if (!account?.initial_sync_done) return;
+    const t = setInterval(() => void syncFn.current(true), BACKGROUND_SYNC_MS);
+    return () => clearInterval(t);
+  }, [account?.email, account?.initial_sync_done]);
 
   const isRules = (RULE_SCREENS as readonly string[]).includes(view);
   const openFolderId = folderIdOf(view);
   // A folder is grouped by sender like the queue, not listed message by
   // message, so it isn't one of the flat mail screens.
-  const isMail = view !== "gatekeeper" && !isRules && openFolderId === null;
+  const isMail =
+    view !== "gatekeeper" && view !== "settings" && !isRules && openFolderId === null;
 
   // Only on a change of screen. A refresh after a decision, or a keystroke in
   // the search box, keeps what is on screen: replacing a list you are reading
@@ -260,6 +297,8 @@ export default function App() {
             ? (rows.find((r) => r.sender_email === cur.sender_email) ?? null)
             : null,
         );
+      } else if (view === "settings") {
+        // Nothing to list: the settings pane loads its own status.
       } else if (isRules) {
         const rows =
           view === "allowed"
@@ -346,7 +385,16 @@ export default function App() {
         }
       })
       .catch(() => {});
+    void loadAi();
   }, []);
+
+  async function loadAi() {
+    try {
+      setAi(await api.aiStatus());
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }
 
   /** Swaps the live mailbox. Everything on screen belongs to the old one, so
       it is all cleared before the new account's data arrives. */
@@ -424,7 +472,7 @@ export default function App() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === "g") return setView("gatekeeper");
-      if (e.key === "i") return setView("inbox");
+      if (e.key === "i") return setView("important");
       if (e.key === "Escape") return setSelected(null);
       if (!isMail || !messages?.length) return;
 
@@ -477,17 +525,33 @@ export default function App() {
     }
   }
 
-  async function sync() {
+  syncFn.current = sync;
+
+  /** `quiet` is the background timer: it only speaks up about what Claude
+      did, never about a failure the user didn't ask to see. */
+  async function sync(quiet = false) {
     const target = account?.email;
-    if (!target) return;
+    if (!target || syncingRef.current.has(target)) return;
+    syncingRef.current.add(target);
     setSyncingAccounts((a) => [...a, target]);
     try {
-      await api.syncNow();
+      const report = await api.syncNow();
       // Only touch the screen if this sync's mailbox is still the one on it.
-      if (accountRef.current === target) await refresh();
+      if (accountRef.current === target) {
+        await refresh();
+        if (report.triage_error && !quiet) {
+          toast.error(`Claude couldn't sort new mail: ${report.triage_error}`);
+        } else if (report.promotions > 0) {
+          toast(
+            `Archived ${report.promotions.toLocaleString()} promotion${report.promotions === 1 ? "" : "s"}`,
+            { description: "They're under Promotions if you need them." },
+          );
+        }
+      }
     } catch (e) {
-      if (accountRef.current === target) toast.error(String(e));
+      if (accountRef.current === target && !quiet) toast.error(String(e));
     } finally {
+      syncingRef.current.delete(target);
       setSyncingAccounts((a) => a.filter((e) => e !== target));
       if (accountRef.current === target) setProgress(null);
     }
@@ -496,7 +560,13 @@ export default function App() {
   function badge(v: Screen): string | undefined {
     if (!counts) return undefined;
     const n =
-      v === "inbox"
+      v === "important"
+        ? counts.important_unread
+        : v === "other"
+          ? counts.other_unread
+          : v === "promotions"
+            ? counts.promotions_unread
+            : v === "inbox"
         ? counts.inbox_unread
         : v === "gatekeeper"
           ? counts.gatekeeper
@@ -507,6 +577,11 @@ export default function App() {
               : 0;
     return n ? n.toLocaleString() : undefined;
   }
+
+  // With Claude sorting strangers, the Gatekeeper queue only matters while it
+  // still holds mail from before. Without Claude it is how strangers are held.
+  const showGatekeeper = !claudeConnected || (counts?.gatekeeper ?? 0) > 0;
+  const primary = PRIMARY.filter((i) => i.view !== "gatekeeper" || showGatekeeper);
 
   const toLinks = (items: typeof PRIMARY): NavLink[] =>
     items.map((i) => ({
@@ -710,7 +785,7 @@ export default function App() {
           <Separator />
 
           <Nav
-            links={toLinks(PRIMARY)}
+            links={toLinks(primary)}
             isCollapsed={collapsed}
             onSelect={(v) => {
               setView(v as Screen);
@@ -789,7 +864,7 @@ export default function App() {
               <SyncBar progress={progress} collapsed={collapsed} />
             ) : (
               <button
-                onClick={sync}
+                onClick={() => void sync()}
                 className="text-muted-foreground hover:text-foreground hover:bg-accent flex h-8 w-full items-center justify-center gap-2 rounded-md text-xs font-medium transition-colors"
               >
                 <RefreshCw className="size-3.5" />
@@ -818,7 +893,9 @@ export default function App() {
             radius={0}
             className="h-full border-0 [--g-bg:var(--glass-bg-quiet)] [box-shadow:none]"
           >
-          {view === "gatekeeper" ? (
+          {view === "settings" ? (
+            <SettingsView info={ai} onChanged={() => void loadAi().then(refresh)} />
+          ) : view === "gatekeeper" ? (
             <GatekeeperQueue
               senders={senders}
               selected={senderSel?.sender_email ?? null}
@@ -892,6 +969,21 @@ export default function App() {
                 }
               />
 
+              {ai && !claudeConnected && TRIAGE_SCREENS.includes(view) && (
+                <button
+                  onClick={() => {
+                    setView("settings");
+                    leaveScreen();
+                  }}
+                  className="bg-primary/10 hover:bg-primary/15 mx-4 mt-4 flex items-center gap-2 rounded-xl px-3 py-2 text-left text-[12.5px] transition-colors"
+                >
+                  <Sparkles className="text-primary size-4 shrink-0" />
+                  <span>
+                    Connect Claude to keep only important mail here and archive the ads.
+                  </span>
+                </button>
+              )}
+
               <div className="shrink-0 p-4">
                 <div className="relative">
                   <Search className="text-muted-foreground absolute top-2.5 left-2 size-4" />
@@ -962,6 +1054,8 @@ export default function App() {
             ) : (
               <Placeholder text="Pick a sender to see the mail they've sent." />
             )
+          ) : view === "settings" ? (
+            <Placeholder text="Claude reads each new email's sender, subject and preview, and decides whether it's important, everyday, or a promotion to archive." />
           ) : view === "gatekeeper" ? (
             senderSel ? (
               <GatekeeperDetail sender={senderSel} onDecided={refresh} />

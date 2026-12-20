@@ -18,6 +18,9 @@ export type GatekeeperMode = "strict" | "balanced" | "off";
 
 export type View =
   | "inbox"
+  | "important"
+  | "other"
+  | "promotions"
   | "gatekeeper"
   | "sent"
   | "drafts"
@@ -68,6 +71,9 @@ export interface Counts {
   trash: number;
   drafts: number;
   starred: number;
+  important_unread: number;
+  other_unread: number;
+  promotions_unread: number;
 }
 
 export interface MessageSummary {
@@ -84,6 +90,45 @@ export interface MessageSummary {
   is_starred: boolean;
   placement: Placement;
   reason: Reason | null;
+  /** Where Claude put it, once it has looked. */
+  ai_category: Category | null;
+  ai_kind: string | null;
+  /** Claude's one line about the message. */
+  ai_reason: string | null;
+}
+
+/** Claude's triage buckets. */
+export type Category = "important" | "everyday" | "promotion";
+
+export const CATEGORY_LABEL: Record<Category, string> = {
+  important: "Important",
+  everyday: "Other",
+  promotion: "Promotions",
+};
+
+/** Where Claude's credential comes from, and which model triage uses. */
+export interface AiInfo {
+  source: "ant" | "keychain" | "env" | null;
+  antPath: string | null;
+  antSignedIn: boolean;
+  antProblem: string | null;
+  hasKey: boolean;
+  hasEnvKey: boolean;
+  model: string;
+  models: string[];
+  /** Messages triaged in the last 30 days. */
+  triagedRecently: number;
+}
+
+export interface TriageReport {
+  triaged: number;
+  promotions: number;
+}
+
+export interface Correction {
+  sender: string;
+  /** How many times this sender's mail has now been moved here. */
+  times: number;
 }
 
 export interface SenderSummary {
@@ -150,6 +195,9 @@ export interface SyncReport {
   blocked: number;
   trusted_senders: number;
   dry_run: boolean;
+  triaged: number;
+  promotions: number;
+  triage_error: string | null;
 }
 
 export type SyncStage =
@@ -322,6 +370,21 @@ export const api = {
 
   cleanSpam: (confirmedCount: number) =>
     invoke<number>("clean_spam", { confirmedCount }),
+
+  aiStatus: () => invoke<AiInfo>("ai_status"),
+  aiSaveKey: (key: string) => invoke<void>("ai_save_key", { key }),
+  aiForgetKey: () => invoke<void>("ai_forget_key"),
+  /** Resolves to the model's display name when the connection works. */
+  aiTest: () => invoke<string>("ai_test"),
+  setAiModel: (model: string) => invoke<void>("set_ai_model", { model }),
+  /** Triages inbox mail from the last `days` days that Claude hasn't seen. */
+  triageRecent: (days: number) => invoke<TriageReport>("triage_recent", { days }),
+  /** Moves a message between Important, Other and Promotions, in Gmail too. */
+  setCategory: (messageId: string, category: Category) =>
+    invoke<Correction>("set_category", { messageId, category }),
+  /** "Always treat this sender as …"; null hands them back to Claude. */
+  setSenderCategory: (email: string, category: Category | null) =>
+    invoke<void>("set_sender_category", { email, category }),
 
   getGatekeeperMode: () => invoke<GatekeeperMode>("get_gatekeeper_mode"),
   setGatekeeperMode: (mode: GatekeeperMode) =>

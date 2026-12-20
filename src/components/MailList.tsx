@@ -89,6 +89,12 @@ export function MailList({
                 >
                   {m.subject ?? "(no subject)"}
                 </div>
+                {/* Claude's one line on why this is here, once it has looked. */}
+                {m.ai_reason && (
+                  <div className="text-subtle mt-0.5 truncate text-[11.5px] leading-snug">
+                    {m.ai_reason}
+                  </div>
+                )}
               </div>
             </button>
           </li>

@@ -4,10 +4,18 @@ import {
   ArchiveX,
   MoreVertical,
   ShieldBan,
+  Sparkles,
   Star,
   Trash2,
 } from "lucide-react";
-import { MessageBody, MessageSummary, api, explainReason } from "@/lib/api";
+import {
+  CATEGORY_LABEL,
+  Category,
+  MessageBody,
+  MessageSummary,
+  api,
+  explainReason,
+} from "@/lib/api";
 import { EmailBody } from "@/components/EmailBody";
 import { SenderAvatar } from "@/components/SenderAvatar";
 import { PaneHeaderShell } from "@/components/PaneHeader";
@@ -58,6 +66,36 @@ export function MailDisplay({
       onClose();
       onChanged();
       toast(said);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }
+
+  /** Moves the message to another of Claude's buckets, and offers to make it
+      the rule for this sender once the user has done it twice. */
+  async function move(category: Category) {
+    if (!message) return;
+    try {
+      const r = await api.setCategory(message.gmail_message_id, category);
+      onClose();
+      onChanged();
+      const email = message.sender_email;
+      toast(`Moved to ${CATEGORY_LABEL[category]}`, {
+        description: "Claude will learn from this.",
+        action:
+          r.times >= 2
+            ? {
+                label: `Always for ${email}`,
+                onClick: () =>
+                  void api
+                    .setSenderCategory(email, category)
+                    .then(() =>
+                      toast(`Mail from ${email} will always go to ${CATEGORY_LABEL[category]}`),
+                    )
+                    .catch((e) => toast.error(String(e))),
+              }
+            : undefined,
+      });
     } catch (e) {
       toast.error(String(e));
     }
@@ -221,6 +259,7 @@ export function MailDisplay({
                 <div className="text-muted-foreground line-clamp-1 text-xs">
                   {explainReason(message.reason, message.sender_email)}
                 </div>
+                <ClaudeLine message={message} onMove={move} />
               </div>
             </div>
             <div className="text-muted-foreground ml-auto shrink-0 text-xs">
@@ -315,5 +354,42 @@ function ToolbarButton({
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/**
+ * Where Claude put this message and why, with the two other places it could
+ * go. Moving it is how Claude learns.
+ */
+function ClaudeLine({
+  message,
+  onMove,
+}: {
+  message: MessageSummary;
+  onMove: (c: Category) => void;
+}) {
+  const current: Category = message.ai_category ?? "important";
+  const others = (["important", "everyday", "promotion"] as Category[]).filter(
+    (c) => c !== current,
+  );
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+      <span className="bg-primary/15 text-primary inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium">
+        <Sparkles className="size-3" />
+        {message.ai_category ? CATEGORY_LABEL[current] : "Not sorted yet"}
+      </span>
+      {message.ai_reason && (
+        <span className="text-muted-foreground line-clamp-1">{message.ai_reason}</span>
+      )}
+      {others.map((c) => (
+        <button
+          key={c}
+          onClick={() => onMove(c)}
+          className="text-muted-foreground hover:text-foreground hover:bg-foreground/5 rounded-full px-2 py-0.5 transition-colors"
+        >
+          Move to {CATEGORY_LABEL[c]}
+        </button>
+      ))}
+    </div>
   );
 }
