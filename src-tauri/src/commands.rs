@@ -192,6 +192,9 @@ pub struct Counts {
     pub trash: i64,
     pub drafts: i64,
     pub starred: i64,
+    pub important_unread: i64,
+    pub other_unread: i64,
+    pub promotions_unread: i64,
 }
 
 // ---- account ----
@@ -404,7 +407,11 @@ pub async fn sync_now(
     };
     // Cloned up front: from here on this sync belongs to *this* account, no
     // matter what the user switches to while it runs.
-    let engine = SyncEngine::new(session.gmail.clone(), state.db.clone(), session.account_id);
+    // Claude is optional: without a credential the sync runs as it always
+    // did, gatekeeper and all.
+    let claude = crate::ai::credential_async().await.ok();
+    let engine = SyncEngine::new(session.gmail.clone(), state.db.clone(), session.account_id)
+        .with_claude(claude);
     let account = session.email.clone();
 
     // Incremental first. It returns None when Gmail's history window has
@@ -505,6 +512,9 @@ pub async fn counts(state: tauri::State<'_, AppState>) -> CmdResult<Counts> {
         trash: get(View::Trash),
         drafts: get(View::Drafts),
         starred: get(View::Starred),
+        important_unread: db.unread_count(id, View::Important).unwrap_or(0),
+        other_unread: db.unread_count(id, View::Other).unwrap_or(0),
+        promotions_unread: db.unread_count(id, View::Promotions).unwrap_or(0),
     })
 }
 
@@ -1619,4 +1629,197 @@ fn decode_base64url(data: &str) -> Option<String> {
 /// called.
 pub fn gatekeeper_label_name() -> &'static str {
     GATEKEEPER_LABEL
+}
+
+// ---- Claude ----
+
+/// Where Claude's credential would come from, and which model triage uses.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiInfo {
+    #[serde(flatten)]
+    pub status: crate::ai::AiStatus,
+    pub model: String,
+    pub models: Vec<String>,
+    /// Messages triaged in the last 30 days, for the usage line.
+    pub triaged_recently: i64,
+}
+
+#[tauri::command]
+pub async fn ai_status(state: tauri::State<'_, AppState>) -> CmdResult<AiInfo> {
+    let status = tauri::async_runtime::spawn_blocking(crate::ai::status)
+        .await
+        .map_err(|e| e.to_string())?;
+    let session = state.session().await.ok();
+    let db = state.db.lock().unwrap();
+    let model = db
+        .ai_model()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| crate::ai::DEFAULT_MODEL.to_string());
+    let since = crate::db::now_ms() - 30 * 24 * 60 * 60 * 1000;
+    let triaged_recently = session
+        .map(|s| db.triaged_since(s.account_id, since).unwrap_or(0))
+        .unwrap_or(0);
+    Ok(AiInfo {
+        status,
+        model,
+        models: crate::ai::MODELS.iter().map(|m| m.to_string()).collect(),
+        triaged_recently,
+    })
+}
+
+#[tauri::command]
+pub fn ai_save_key(key: String) -> CmdResult<()> {
+    crate::ai::save_key(&key)
+}
+
+#[tauri::command]
+pub fn ai_forget_key() -> CmdResult<()> {
+    crate::ai::forget_key()
+}
+
+#[tauri::command]
+pub async fn ai_test(state: tauri::State<'_, AppState>) -> CmdResult<String> {
+    let model = {
+        let db = state.db.lock().unwrap();
+        db.ai_model()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| crate::ai::DEFAULT_MODEL.to_string())
+    };
+    crate::ai::test(&model).await
+}
+
+#[tauri::command]
+pub async fn set_ai_model(state: tauri::State<'_, AppState>, model: String) -> CmdResult<()> {
+    if !crate::ai::MODELS.contains(&model.as_str()) {
+        return Err(format!("{model} isn't one of the models Glacier offers."));
+    }
+    let db = state.db.lock().unwrap();
+    db.set_ai_model(&model).map_err(|e| format!("{e:#}"))
+}
+
+/// Triages inbox mail from the last `days` days that Claude hasn't seen yet.
+#[tauri::command]
+pub async fn triage_recent(
+    state: tauri::State<'_, AppState>,
+    days: i64,
+) -> CmdResult<crate::sync::TriageReport> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let cred = crate::ai::credential_async().await?;
+    let engine = SyncEngine::new(session.gmail.clone(), state.db.clone(), session.account_id)
+        .with_claude(Some(cred));
+    let since = crate::db::now_ms() - days.clamp(1, 365) * 24 * 60 * 60 * 1000;
+    match engine.triage(since, 5000).await {
+        Ok(r) => Ok(r),
+        Err(e) => fail(e),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Correction {
+    pub sender: String,
+    /// How many times the user has now moved this sender's mail here. The UI
+    /// offers "always" from the second time.
+    pub times: i64,
+}
+
+/// Moves a message between Important, Other and Promotions, in Gmail as well
+/// as here, and remembers the move so Claude learns from it.
+#[tauri::command]
+pub async fn set_category(
+    state: tauri::State<'_, AppState>,
+    message_id: String,
+    category: String,
+) -> CmdResult<Correction> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let Some(to) = crate::triage::Category::parse(&category) else {
+        return Err(format!("Unknown category {category}"));
+    };
+    let current = { state.db.lock().unwrap().triage_of(session.account_id, &message_id) };
+    let Some((from, sender, subject)) = current.map_err(|e| format!("{e:#}"))? else {
+        return Err("That message isn't in the local mailbox.".into());
+    };
+    let from = from.as_deref().and_then(crate::triage::Category::parse);
+    let was_promotion = from == Some(crate::triage::Category::Promotion);
+    let is_promotion = to == crate::triage::Category::Promotion;
+
+    if is_promotion != was_promotion {
+        let label_id = match session.gmail.ensure_label(crate::gmail::PROMOTIONS_LABEL).await {
+            Ok(id) => id,
+            Err(e) => return fail(e),
+        };
+        let result = if is_promotion {
+            session
+                .gmail
+                .modify_message(&message_id, &[&label_id], &[label::INBOX])
+                .await
+        } else {
+            session
+                .gmail
+                .modify_message(&message_id, &[label::INBOX], &[&label_id])
+                .await
+        };
+        if let Err(e) = result {
+            return fail(e);
+        }
+    }
+
+    let db = state.db.lock().unwrap();
+    let result = (|| -> Result<Correction> {
+        if is_promotion != was_promotion {
+            db.set_in_inbox(session.account_id, &message_id, !is_promotion)?;
+        }
+        db.set_category(session.account_id, &message_id, to.as_str())?;
+        let times = if from == Some(to) {
+            0
+        } else {
+            db.record_correction(
+                session.account_id,
+                &sender,
+                subject.as_deref(),
+                from.map(|c| c.as_str()),
+                to.as_str(),
+            )?
+        };
+        Ok(Correction { sender, times })
+    })();
+    match result {
+        Ok(c) => Ok(c),
+        Err(e) => fail(e),
+    }
+}
+
+/// "Always treat this sender as ..." — or, with no category, hand them back
+/// to Claude.
+#[tauri::command]
+pub async fn set_sender_category(
+    state: tauri::State<'_, AppState>,
+    email: String,
+    category: Option<String>,
+) -> CmdResult<()> {
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    if let Some(c) = category.as_deref() {
+        if crate::triage::Category::parse(c).is_none() {
+            return Err(format!("Unknown category {c}"));
+        }
+    }
+    let Some(address) = Address::parse(&email) else {
+        return Err(format!("{email} isn't an email address."));
+    };
+    let db = state.db.lock().unwrap();
+    match db.set_sender_override(session.account_id, &address.canonical, category.as_deref()) {
+        Ok(()) => Ok(()),
+        Err(e) => fail(e),
+    }
 }

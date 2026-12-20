@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod auth;
 pub mod commands;
 pub mod config;
@@ -5,6 +6,7 @@ pub mod db;
 pub mod gmail;
 pub mod model;
 pub mod sync;
+pub mod triage;
 pub mod trust;
 
 use tauri::Manager;
@@ -67,6 +69,14 @@ pub fn run() {
             commands::clean_spam,
             commands::get_gatekeeper_mode,
             commands::set_gatekeeper_mode,
+            commands::ai_status,
+            commands::ai_save_key,
+            commands::ai_forget_key,
+            commands::ai_test,
+            commands::set_ai_model,
+            commands::triage_recent,
+            commands::set_category,
+            commands::set_sender_category,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

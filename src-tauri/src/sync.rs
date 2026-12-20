@@ -8,10 +8,18 @@ use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use std::sync::{Arc, Mutex};
 
+use crate::ai::{self, Credential};
 use crate::db::{Db, MessageRecord};
-use crate::gmail::{label, GmailClient, Message};
+use crate::gmail::{label, GmailClient, Message, PROMOTIONS_LABEL};
 use crate::model::{GatekeeperMode, Placement, Reason, SenderStatus};
+use crate::triage::{self, Category, Example, TriageInput};
 use crate::trust;
+
+/// How far back triage reaches. Older inbox mail stays untriaged, which the
+/// Important view shows, until the user asks for a longer backfill.
+pub const TRIAGE_WINDOW_DAYS: i64 = 30;
+/// The most messages one sync will send to Claude.
+const TRIAGE_LIMIT: i64 = 1000;
 
 /// How many metadata fetches to have in flight. The client's own semaphore is
 /// the real limit; this just keeps the queue fed.
@@ -49,6 +57,19 @@ pub struct SyncReport {
     pub trusted_senders: usize,
     /// Set when nothing was written to Gmail.
     pub dry_run: bool,
+    /// Messages Claude sorted this sync.
+    pub triaged: usize,
+    /// Promotions archived out of the inbox this sync.
+    pub promotions: usize,
+    /// Why triage didn't run or didn't finish. The sync itself still counts.
+    pub triage_error: Option<String>,
+}
+
+/// What one triage pass did.
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct TriageReport {
+    pub triaged: usize,
+    pub promotions: usize,
 }
 
 /// What one classification pass decided, and what Gmail still has to be told.
@@ -81,6 +102,9 @@ pub struct SyncEngine {
     dry_run: bool,
     max_messages: Option<usize>,
     gatekeeper_label_id: Mutex<Option<String>>,
+    /// Set when Claude is connected. Triage then runs after every sync, and
+    /// strangers go to Claude instead of the Gatekeeper queue.
+    claude: Option<Credential>,
 }
 
 impl SyncEngine {
@@ -92,7 +116,14 @@ impl SyncEngine {
             dry_run: false,
             max_messages: None,
             gatekeeper_label_id: Mutex::new(None),
+            claude: None,
         }
+    }
+
+    /// Hands the engine a Claude credential, which turns triage on.
+    pub fn with_claude(mut self, claude: Option<Credential>) -> Self {
+        self.claude = claude;
+        self
     }
 
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -226,6 +257,8 @@ impl SyncEngine {
             )?;
         }
 
+        self.triage_into(&mut report).await;
+
         progress(Progress::Done);
         Ok(report)
     }
@@ -337,6 +370,8 @@ impl SyncEngine {
             .lock()
             .unwrap()
             .set_history_id(self.account_id, &latest_history_id)?;
+
+        self.triage_into(&mut report).await;
 
         Ok(Some(report))
     }
@@ -476,7 +511,16 @@ impl SyncEngine {
                 &m.thread_id,
                 at,
             )?;
-            let decision = trust::decide(&facts, mode);
+            let mut decision = trust::decide(&facts, mode);
+            // With Claude connected, a stranger isn't held at the gate: they
+            // stay in the inbox and Claude decides whether they matter.
+            // Explicit blocks still apply, since those came from the user.
+            let to_claude = self.claude.is_some()
+                && decision.placement == Placement::Gatekeeper
+                && decision.reason == Reason::FirstContact;
+            if to_claude {
+                decision.placement = Placement::Inbox;
+            }
 
             let sender_id = db.touch_sender(self.account_id, &from, at)?;
             db.upsert_message(
@@ -506,8 +550,12 @@ impl SyncEngine {
                     }
                 }
                 Placement::Inbox => {
-                    // Keep the rest of the conversation with it (§11).
-                    db.accept_thread(self.account_id, &m.thread_id)?;
+                    // Keep the rest of the conversation with it (§11). Not for
+                    // a stranger Claude has yet to judge: an accepted thread
+                    // tells triage the user is part of the conversation.
+                    if !to_claude {
+                        db.accept_thread(self.account_id, &m.thread_id)?;
+                    }
 
                     // The sender is through the gate; the rule now says where
                     // they land. Checked on every let-through rather than only
@@ -637,6 +685,138 @@ impl SyncEngine {
         Ok(())
     }
 
+    /// Runs triage and records the outcome on the report, never failing the
+    /// sync: mail Claude couldn't get to simply stays in the main view.
+    async fn triage_into(&self, report: &mut SyncReport) {
+        if self.claude.is_none() {
+            return;
+        }
+        let since = crate::db::now_ms() - TRIAGE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+        match self.triage(since, TRIAGE_LIMIT).await {
+            Ok(t) => {
+                report.triaged = t.triaged;
+                report.promotions = t.promotions;
+            }
+            Err(e) => {
+                tracing::warn!("triage: {e:#}");
+                report.triage_error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// Sends untriaged inbox mail received since `since` (ms) to Claude, files
+    /// what it says, and archives the promotions in Gmail.
+    pub async fn triage(&self, since: i64, limit: i64) -> Result<TriageReport> {
+        let Some(cred) = self.claude.clone() else {
+            return Ok(TriageReport::default());
+        };
+        let (rows, examples, model) = {
+            let db = self.db.lock().unwrap();
+            let rows = db.untriaged(self.account_id, since, limit)?;
+            let examples: Vec<Example> = db
+                .recent_corrections(self.account_id, triage::MAX_EXAMPLES as i64)?
+                .into_iter()
+                .filter_map(|(sender, subject, category)| {
+                    Some(Example {
+                        sender_email: sender,
+                        subject,
+                        category: Category::parse(&category)?,
+                    })
+                })
+                .collect();
+            let model = db.ai_model()?.unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
+            (rows, examples, model)
+        };
+        if rows.is_empty() {
+            return Ok(TriageReport::default());
+        }
+
+        // The user's own word first: an "always" on the sender, or an allow
+        // rule, settles it without asking Claude.
+        let mut settled: Vec<(String, Category)> = Vec::new();
+        let mut inputs = Vec::new();
+        for row in rows {
+            if let Some(c) = row.sender_override.as_deref().and_then(Category::parse) {
+                settled.push((row.gmail_message_id, c));
+            } else if row.explicit_allow {
+                settled.push((row.gmail_message_id, Category::Important));
+            } else {
+                inputs.push(TriageInput {
+                    id: row.gmail_message_id,
+                    sender_name: row.sender_name,
+                    sender_email: row.sender_email,
+                    subject: row.subject,
+                    snippet: row.snippet,
+                    list_id: row.list_id,
+                    has_unsubscribe: row.has_unsubscribe,
+                    gmail_labels: row.gmail_labels,
+                    user_sent_to: row.user_sent_to,
+                    in_conversation: row.in_conversation,
+                });
+            }
+        }
+
+        let verdicts = triage::triage(&cred, &model, inputs, &examples)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+
+        let mut promotions = Vec::new();
+        let triaged = settled.len() + verdicts.len();
+        {
+            let db = self.db.lock().unwrap();
+            for (id, c) in &settled {
+                db.set_triage(self.account_id, id, c.as_str(), None, None, None)?;
+                if *c == Category::Promotion {
+                    promotions.push(id.clone());
+                }
+            }
+            for (v, c) in &verdicts {
+                let confidence = serde_json::to_value(v.confidence)
+                    .ok()
+                    .and_then(|x| x.as_str().map(String::from));
+                db.set_triage(
+                    self.account_id,
+                    &v.id,
+                    c.as_str(),
+                    Some(&v.kind),
+                    Some(&v.reason),
+                    confidence.as_deref(),
+                )?;
+                if *c == Category::Promotion {
+                    promotions.push(v.id.clone());
+                }
+            }
+        }
+
+        self.archive_promotions(&promotions).await?;
+        Ok(TriageReport {
+            triaged,
+            promotions: promotions.len(),
+        })
+    }
+
+    /// Takes promotions out of the inbox in Gmail and files them under the
+    /// Promotions label. Archived, never trashed: each one can be put back.
+    async fn archive_promotions(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if !self.dry_run {
+            let label_id = self.gmail.ensure_label(PROMOTIONS_LABEL).await?;
+            self.gmail
+                .batch_modify(ids, &[&label_id], &[label::INBOX])
+                .await
+                .context("archiving promotions in Gmail")?;
+        } else {
+            tracing::info!("dry run: would archive {} promotions", ids.len());
+        }
+        let db = self.db.lock().unwrap();
+        for id in ids {
+            db.set_in_inbox(self.account_id, id, false)?;
+        }
+        Ok(())
+    }
+
     async fn gatekeeper_label(&self) -> Result<String> {
         if let Some(id) = self.gatekeeper_label_id.lock().unwrap().clone() {
             return Ok(id);
@@ -686,6 +866,7 @@ fn record_from(
         is_starred: m.is_starred(),
         placement,
         reason,
+        has_unsubscribe: m.has_unsubscribe(),
     }
 }
 

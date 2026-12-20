@@ -30,6 +30,9 @@ pub mod label {
 /// The label we apply to gated mail, so the gate is visible in Gmail itself and
 /// on the user's phone rather than only inside this app.
 pub const GATEKEEPER_LABEL: &str = "Gatekeeper";
+/// Where Claude files the promotions it archives. A real Gmail label, so they
+/// can be found on the phone and in the web client too.
+pub const PROMOTIONS_LABEL: &str = "Glacier/Promotions";
 
 /// `batchModify` and `batchDelete` both cap at 1000 ids per call.
 const BATCH_LIMIT: usize = 1000;
@@ -160,6 +163,11 @@ impl Message {
     pub fn is_starred(&self) -> bool {
         self.has_label(label::STARRED)
     }
+
+    /// Bulk mail carries a List-Unsubscribe header; people writing to you don't.
+    pub fn has_unsubscribe(&self) -> bool {
+        self.header("List-Unsubscribe").is_some_and(|v| !v.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,7 +201,7 @@ impl Label {
     /// Whether this is one of the user's own labels, and not the one this app
     /// puts on held mail — that is machinery, not a folder they made.
     pub fn is_user_folder(&self) -> bool {
-        self.label_type == "user" && self.name != GATEKEEPER_LABEL
+        self.label_type == "user" && self.name != GATEKEEPER_LABEL && self.name != PROMOTIONS_LABEL
     }
 }
 
@@ -423,7 +431,7 @@ impl GmailClient {
     /// full fetch and carries everything the gatekeeper reasons about, which is
     /// what makes syncing an entire mailbox practical.
     pub async fn get_message_metadata(&self, id: &str) -> Result<Message> {
-        let headers = ["From", "To", "Cc", "Subject", "Date", "List-Id"]
+        let headers = ["From", "To", "Cc", "Subject", "Date", "List-Id", "List-Unsubscribe"]
             .iter()
             .map(|h| format!("&metadataHeaders={h}"))
             .collect::<String>();

@@ -14,6 +14,13 @@ const SCHEMA: &str = include_str!("schema.sql");
 #[serde(rename_all = "lowercase")]
 pub enum View {
     Inbox,
+    /// The inbox, minus what Claude filed under Other. Untriaged mail shows
+    /// here, so nothing is hidden because Claude couldn't be reached.
+    Important,
+    /// In the inbox, but Claude judged it not worth interrupting for.
+    Other,
+    /// Advertising Claude archived out of the inbox.
+    Promotions,
     Gatekeeper,
     Sent,
     Drafts,
@@ -64,6 +71,11 @@ pub struct MessageSummary {
     pub is_starred: bool,
     pub placement: Placement,
     pub reason: Option<Reason>,
+    /// important | everyday | promotion, once Claude has triaged it.
+    pub ai_category: Option<String>,
+    pub ai_kind: Option<String>,
+    /// Claude's one line about the message.
+    pub ai_reason: Option<String>,
 }
 
 impl MessageSummary {
@@ -79,6 +91,12 @@ impl MessageSummary {
 /// Shared by the queue and by the sidebar count deliberately. They used to carry
 /// separate predicates and drifted: the count kept including mail from senders
 /// already blocked, so the badge read 69 over an empty queue.
+/// Everything let into the inbox and still there. Important and Other split
+/// this between them.
+const INBOX: &str = "m.placement = 'inbox' AND m.folder_id IS NULL
+     AND m.label_ids LIKE '%\"INBOX\"%'
+     AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'";
+
 const AWAITING_DECISION: &str = "m.placement IN ('gatekeeper', 'blocked')
      AND m.label_ids NOT LIKE '%\"TRASH\"%'
      AND s.status = 'unknown'";
@@ -86,7 +104,7 @@ const AWAITING_DECISION: &str = "m.placement IN ('gatekeeper', 'blocked')
 /// The columns `map_message_row` expects, in order.
 const MESSAGE_COLUMNS: &str = "m.gmail_message_id, m.gmail_thread_id, s.display_name, \
      s.email, s.domain, s.status, m.subject, m.snippet, m.received_at, \
-     m.is_unread, m.is_starred, m.placement, m.reason";
+     m.is_unread, m.is_starred, m.placement, m.reason, m.ai_category, m.ai_kind, m.ai_reason";
 
 fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
     Ok(MessageSummary {
@@ -113,6 +131,9 @@ fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         reason: r
             .get::<_, Option<String>>(12)?
             .and_then(|raw| serde_json::from_str(&raw).ok()),
+        ai_category: r.get(13)?,
+        ai_kind: r.get(14)?,
+        ai_reason: r.get(15)?,
     })
 }
 
@@ -201,6 +222,28 @@ pub struct MessageRecord {
     pub is_starred: bool,
     pub placement: Placement,
     pub reason: Option<Reason>,
+    /// The message carries a List-Unsubscribe header: a strong sign of bulk mail.
+    pub has_unsubscribe: bool,
+}
+
+/// One untriaged message, with what Claude is told about it.
+#[derive(Debug, Clone)]
+pub struct TriageRow {
+    pub gmail_message_id: String,
+    pub sender_name: Option<String>,
+    pub sender_email: String,
+    pub sender_canonical: String,
+    pub subject: Option<String>,
+    pub snippet: Option<String>,
+    pub list_id: Option<String>,
+    pub has_unsubscribe: bool,
+    pub gmail_labels: Vec<String>,
+    pub user_sent_to: bool,
+    pub in_conversation: bool,
+    /// The user's "always treat as" for this sender, if they set one.
+    pub sender_override: Option<String>,
+    /// Let in by an explicit allow rule or the user's own address.
+    pub explicit_allow: bool,
 }
 
 pub struct Db {
@@ -1101,8 +1144,8 @@ impl Db {
             "INSERT INTO messages
                  (account_id, gmail_message_id, gmail_thread_id, sender_id, subject,
                   snippet, received_at, label_ids, list_id, is_unread, is_starred,
-                  placement, reason, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
+                  placement, reason, has_unsubscribe, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?14, ?14)
              ON CONFLICT (account_id, gmail_message_id) DO UPDATE SET
                  label_ids  = excluded.label_ids,
                  is_unread  = excluded.is_unread,
@@ -1124,6 +1167,7 @@ impl Db {
                 m.placement.as_str(),
                 m.reason.as_ref().map(|r| serde_json::to_string(r)).transpose()?,
                 now,
+                m.has_unsubscribe as i64,
             ],
         )?;
         Ok(self.conn.query_row(
@@ -1303,12 +1347,12 @@ impl Db {
         // cached `label_ids` still carry the INBOX it arrived with, so the
         // folder is the only thing that knows it has been moved out of the way.
         let predicate = match view {
-            View::Inbox => {
-                "m.placement = 'inbox' AND m.folder_id IS NULL
-                 AND m.label_ids LIKE '%\"INBOX\"%'
+            View::Inbox => INBOX.to_string(),
+            View::Important => format!("{INBOX} AND COALESCE(m.ai_category, 'important') NOT IN ('everyday', 'promotion')"),
+            View::Other => format!("{INBOX} AND m.ai_category = 'everyday'"),
+            View::Promotions => "m.ai_category = 'promotion' AND m.folder_id IS NULL
                  AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'"
-                    .to_string()
-            }
+                .to_string(),
             View::Gatekeeper => AWAITING_DECISION.to_string(),
             View::Sent => "m.label_ids LIKE '%\"SENT\"%'".to_string(),
             View::Drafts => "m.label_ids LIKE '%\"DRAFT\"%'".to_string(),
@@ -1318,7 +1362,8 @@ impl Db {
             View::Archive => {
                 "m.label_ids NOT LIKE '%\"INBOX\"%' AND m.label_ids NOT LIKE '%\"TRASH\"%'
                  AND m.label_ids NOT LIKE '%\"SPAM\"%' AND m.label_ids NOT LIKE '%\"SENT\"%'
-                 AND m.placement = 'inbox' AND m.folder_id IS NULL"
+                 AND m.placement = 'inbox' AND m.folder_id IS NULL
+                 AND COALESCE(m.ai_category, '') <> 'promotion'"
                     .to_string()
             }
             // Interpolated rather than bound: the parameter slots are already
@@ -1693,6 +1738,220 @@ impl Db {
         self.count_messages(account_id, view, None, false)
     }
 
+    // ---- triage ----
+
+    /// Inbox mail Claude hasn't looked at yet, newest first, received at or
+    /// after `since` (ms). Mail let in by an explicit allow rule, and the
+    /// user's own, is left out: the user has already said those matter.
+    pub fn untriaged(&self, account_id: i64, since: i64, limit: i64) -> Result<Vec<TriageRow>> {
+        let sql = format!(
+            "SELECT m.gmail_message_id, s.display_name, s.email, s.canonical, m.subject,
+                    m.snippet, m.list_id, m.has_unsubscribe, m.label_ids,
+                    EXISTS (SELECT 1 FROM sent_recipients r
+                            WHERE r.account_id = m.account_id AND r.canonical = s.canonical),
+                    COALESCE((SELECT t.accepted FROM threads t
+                              WHERE t.account_id = m.account_id
+                                AND t.gmail_thread_id = m.gmail_thread_id), 0),
+                    s.ai_override, m.reason
+             FROM messages m JOIN senders s ON s.id = m.sender_id
+             WHERE m.account_id = ?1 AND {INBOX}
+               AND m.ai_category IS NULL AND m.received_at >= ?2
+             ORDER BY m.received_at DESC
+             LIMIT ?3"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![account_id, since, limit], |r| {
+                let reason: Option<Reason> = r
+                    .get::<_, Option<String>>(12)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok());
+                let labels: Vec<String> =
+                    serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default();
+                Ok(TriageRow {
+                    gmail_message_id: r.get(0)?,
+                    sender_name: r.get(1)?,
+                    sender_email: r.get(2)?,
+                    sender_canonical: r.get(3)?,
+                    subject: r.get(4)?,
+                    snippet: r.get(5)?,
+                    list_id: r.get(6)?,
+                    has_unsubscribe: r.get::<_, i64>(7)? == 1,
+                    // Only Gmail's own sorting is useful to Claude; the user's
+                    // label ids are opaque strings.
+                    gmail_labels: labels
+                        .into_iter()
+                        .filter(|l| l.starts_with("CATEGORY_") || l == "IMPORTANT")
+                        .collect(),
+                    user_sent_to: r.get::<_, i64>(9)? == 1,
+                    in_conversation: r.get::<_, i64>(10)? == 1,
+                    sender_override: r.get(11)?,
+                    explicit_allow: matches!(
+                        reason,
+                        Some(Reason::SenderRule)
+                            | Some(Reason::DomainRule { .. })
+                            | Some(Reason::ListRule { .. })
+                            | Some(Reason::OwnAddress)
+                    ),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Records where triage put a message. `archived` marks a promotion this
+    /// app took out of the inbox, so it can be put back.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_triage(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+        category: &str,
+        kind: Option<&str>,
+        reason: Option<&str>,
+        confidence: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET ai_category = ?3, ai_kind = ?4, ai_reason = ?5,
+                    ai_confidence = ?6, triaged_at = ?7, updated_at = ?7
+             WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, category, kind, reason, confidence, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Changes just the category, keeping Claude's kind and reason.
+    pub fn set_category(&self, account_id: i64, gmail_message_id: &str, category: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET ai_category = ?3, triaged_at = COALESCE(triaged_at, ?4),
+                    updated_at = ?4
+             WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, category, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the cached labels in step with an inbox move made in Gmail, so
+    /// the screens update without waiting for a full re-import.
+    pub fn set_in_inbox(&self, account_id: i64, gmail_message_id: &str, in_inbox: bool) -> Result<()> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT label_ids FROM messages WHERE account_id = ?1 AND gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else { return Ok(()) };
+        let mut labels: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        labels.retain(|l| l != "INBOX");
+        if in_inbox {
+            labels.push("INBOX".into());
+        }
+        self.conn.execute(
+            "UPDATE messages SET label_ids = ?3, ai_archived = ?4, updated_at = ?5
+             WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![
+                account_id,
+                gmail_message_id,
+                serde_json::to_string(&labels)?,
+                (!in_inbox) as i64,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// What triage said about one message: (category, sender, subject).
+    pub fn triage_of(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+    ) -> Result<Option<(Option<String>, String, Option<String>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT m.ai_category, s.canonical, m.subject
+                 FROM messages m JOIN senders s ON s.id = m.sender_id
+                 WHERE m.account_id = ?1 AND m.gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// Remembers that the user moved a message, and returns how many times
+    /// they've now moved this sender's mail to the same place.
+    pub fn record_correction(
+        &self,
+        account_id: i64,
+        sender: &str,
+        subject: Option<&str>,
+        from: Option<&str>,
+        to: &str,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO triage_corrections
+                 (account_id, sender, subject, from_category, to_category, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![account_id, sender, subject, from, to, now_ms()],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM triage_corrections
+             WHERE account_id = ?1 AND sender = ?2 AND to_category = ?3",
+            params![account_id, sender, to],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The user's most recent corrections, newest first: (sender, subject, category).
+    pub fn recent_corrections(
+        &self,
+        account_id: i64,
+        limit: i64,
+    ) -> Result<Vec<(String, Option<String>, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT sender, subject, to_category FROM triage_corrections
+             WHERE account_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// "Always treat this sender as ..." — `None` hands them back to Claude.
+    pub fn set_sender_override(
+        &self,
+        account_id: i64,
+        canonical: &str,
+        category: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE senders SET ai_override = ?3, updated_at = ?4
+             WHERE account_id = ?1 AND canonical = ?2",
+            params![account_id, canonical, category, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// How many messages Claude has triaged since `since` (ms).
+    pub fn triaged_since(&self, account_id: i64, since: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE account_id = ?1 AND triaged_at >= ?2",
+            params![account_id, since],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The model triage uses, chosen in Settings.
+    pub fn ai_model(&self) -> Result<Option<String>> {
+        self.setting("ai_model")
+    }
+
+    pub fn set_ai_model(&self, model: &str) -> Result<()> {
+        self.set_setting("ai_model", model)
+    }
+
     // ---- settings ----
 
     /// How strict the gatekeeper is for one account (§14, §21).
@@ -1805,6 +2064,42 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // Claude's triage. NULL until a message is triaged, which the Important
+    // view treats as important, so nothing is hidden before Claude has looked.
+    for (column, ddl) in [
+        ("ai_category", "TEXT"),
+        ("ai_kind", "TEXT"),
+        ("ai_reason", "TEXT"),
+        ("ai_confidence", "TEXT"),
+        ("ai_archived", "INTEGER NOT NULL DEFAULT 0"),
+        ("triaged_at", "INTEGER"),
+        ("has_unsubscribe", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !column_exists(conn, "messages", column)? {
+            conn.execute(&format!("ALTER TABLE messages ADD COLUMN {column} {ddl}"), [])?;
+        }
+    }
+    // "Always treat this sender as ..." — skips Claude for them entirely.
+    if !column_exists(conn, "senders", "ai_override")? {
+        conn.execute("ALTER TABLE senders ADD COLUMN ai_override TEXT", [])?;
+    }
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS triage_corrections (
+             id         INTEGER PRIMARY KEY,
+             account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             sender     TEXT    NOT NULL,
+             subject    TEXT,
+             from_category TEXT,
+             to_category   TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         )",
+        [],
+    )?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_messages_triage
+             ON messages (account_id, ai_category, received_at DESC)",
+        [],
+    )?;
     // Indexed here rather than in schema.sql, which runs before this and would
     // reference a column an existing `messages` table doesn't have yet.
     conn.execute(
@@ -1913,6 +2208,56 @@ mod tests {
                 ],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn untriaged_mail_shows_as_important_until_claude_says_otherwise() {
+        let (db, account) = db();
+        record(&db, account, "friend@example.com", "t1", 1000, Placement::Inbox);
+        record(&db, account, "shop@example.com", "t2", 1001, Placement::Inbox);
+        record(&db, account, "news@example.com", "t3", 1002, Placement::Inbox);
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
+        assert_eq!(db.untriaged(account, 0, 100).unwrap().len(), 3);
+
+        db.set_triage(account, "msg-shop@example.com-1001", "promotion", Some("marketing"), Some("Sale"), Some("high"))
+            .unwrap();
+        db.set_in_inbox(account, "msg-shop@example.com-1001", false).unwrap();
+        db.set_triage(account, "msg-news@example.com-1002", "everyday", None, None, None).unwrap();
+
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 1);
+        assert_eq!(db.view_count(account, View::Other).unwrap(), 1);
+        assert_eq!(db.view_count(account, View::Promotions).unwrap(), 1);
+        // An archived promotion lives under Promotions, not in Archive too.
+        assert_eq!(db.view_count(account, View::Archive).unwrap(), 0);
+        assert_eq!(db.untriaged(account, 0, 100).unwrap().len(), 1);
+        let promo = db.list_messages(account, View::Promotions, None, false, 10, 0).unwrap();
+        assert_eq!(promo[0].ai_reason.as_deref(), Some("Sale"));
+
+        // Rescued: back in the inbox, and important.
+        db.set_in_inbox(account, "msg-shop@example.com-1001", true).unwrap();
+        db.set_category(account, "msg-shop@example.com-1001", "important").unwrap();
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
+        assert_eq!(db.view_count(account, View::Promotions).unwrap(), 0);
+    }
+
+    #[test]
+    fn corrections_are_counted_per_sender_and_destination() {
+        let (db, account) = db();
+        assert_eq!(db.record_correction(account, "a@x.com", Some("s"), Some("promotion"), "important").unwrap(), 1);
+        assert_eq!(db.record_correction(account, "a@x.com", None, Some("everyday"), "important").unwrap(), 2);
+        assert_eq!(db.record_correction(account, "a@x.com", None, None, "everyday").unwrap(), 1);
+        let recent = db.recent_corrections(account, 2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].2, "everyday");
+    }
+
+    #[test]
+    fn a_sender_override_reaches_triage() {
+        let (db, account) = db();
+        record(&db, account, "shop@example.com", "t1", 1000, Placement::Inbox);
+        db.set_sender_override(account, "shop@example.com", Some("promotion")).unwrap();
+        let rows = db.untriaged(account, 0, 10).unwrap();
+        assert_eq!(rows[0].sender_override.as_deref(), Some("promotion"));
     }
 
     #[test]
