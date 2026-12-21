@@ -55,7 +55,7 @@ impl AppState {
         }
     }
 
-    async fn session(&self) -> Result<Arc<Session>> {
+    pub(crate) async fn session(&self) -> Result<Arc<Session>> {
         if let Some(session) = self.session.lock().await.clone() {
             return Ok(session);
         }
@@ -1369,10 +1369,12 @@ pub async fn trash_message(state: tauri::State<'_, AppState>, message_id: String
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    match session.gmail.trash(&message_id).await {
-        Ok(()) => Ok(()),
-        Err(e) => fail(e),
+    if let Err(e) = session.gmail.trash(&message_id).await {
+        return fail(e);
     }
+    let db = state.db.lock().unwrap();
+    let _ = db.set_message_trashed(session.account_id, &message_id, true);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1416,10 +1418,14 @@ async fn modify(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    match session.gmail.modify_message(message_id, add, remove).await {
-        Ok(_) => Ok(()),
-        Err(e) => fail(e),
+    if let Err(e) = session.gmail.modify_message(message_id, add, remove).await {
+        return fail(e);
     }
+    let db = state.db.lock().unwrap();
+    if let Err(e) = db.apply_labels(session.account_id, message_id, add, remove) {
+        tracing::warn!("could not mirror a label change locally: {e:#}");
+    }
+    Ok(())
 }
 
 // ---- composing ----
@@ -1613,7 +1619,7 @@ fn open_url(app: &tauri::AppHandle, url: &str) -> Result<()> {
 }
 
 /// Finds the first part of a given MIME type anywhere in the tree.
-fn extract_part(m: &crate::gmail::Message, want: &str) -> Option<String> {
+pub(crate) fn extract_part(m: &crate::gmail::Message, want: &str) -> Option<String> {
     fn walk(p: &crate::gmail::Payload, want: &str) -> Option<String> {
         if p.mime_type.as_deref() == Some(want) {
             if let Some(data) = p.body.as_ref().and_then(|b| b.data.as_ref()) {

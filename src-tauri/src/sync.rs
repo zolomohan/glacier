@@ -12,7 +12,7 @@ use crate::ai::{self, Credential};
 use crate::db::{Db, MessageRecord};
 use crate::gmail::{label, GmailClient, Message, PROMOTIONS_LABEL};
 use crate::model::{GatekeeperMode, Placement, Reason, SenderStatus};
-use crate::triage::{self, Category, Example, TriageInput};
+use crate::triage::{self, Category, Example, RuleHint, TriageInput};
 use crate::trust;
 
 /// How far back triage reaches. Older inbox mail stays untriaged, which the
@@ -70,6 +70,8 @@ pub struct SyncReport {
 pub struct TriageReport {
     pub triaged: usize,
     pub promotions: usize,
+    /// Filed into smart folders, Junk sections included.
+    pub filed: usize,
 }
 
 /// What one classification pass decided, and what Gmail still has to be told.
@@ -710,7 +712,7 @@ impl SyncEngine {
         let Some(cred) = self.claude.clone() else {
             return Ok(TriageReport::default());
         };
-        let (rows, examples, model) = {
+        let (rows, examples, model, rules) = {
             let db = self.db.lock().unwrap();
             let rows = db.untriaged(self.account_id, since, limit)?;
             let examples: Vec<Example> = db
@@ -725,8 +727,13 @@ impl SyncEngine {
                 })
                 .collect();
             let model = db.ai_model()?.unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
-            (rows, examples, model)
+            let rules = db.smart_rules(self.account_id)?;
+            (rows, examples, model, rules)
         };
+        let hints: Vec<RuleHint> = rules
+            .iter()
+            .map(|r| RuleHint { id: r.id, name: r.name.clone(), description: r.description.clone() })
+            .collect();
         if rows.is_empty() {
             return Ok(TriageReport::default());
         }
@@ -756,11 +763,17 @@ impl SyncEngine {
             }
         }
 
-        let verdicts = triage::triage(&cred, &model, inputs, &examples)
+        // Who the user talks to, so a Junk rule never swallows a conversation.
+        let conversational: std::collections::HashSet<String> = inputs
+            .iter()
+            .filter(|i| i.in_conversation || i.user_sent_to)
+            .map(|i| i.id.clone())
+            .collect();
+        let verdicts = triage::triage(&cred, &model, inputs, &examples, &hints)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
 
-        let mut promotions = Vec::new();
+        let mut promotions: Vec<String> = Vec::new();
         let triaged = settled.len() + verdicts.len();
         {
             let db = self.db.lock().unwrap();
@@ -788,10 +801,42 @@ impl SyncEngine {
             }
         }
 
+        // Smart folders. Mail Claude put in one leaves the inbox for it,
+        // unless it is also important: then it is labelled and stays put.
+        let mut filed = 0;
+        for rule in &rules {
+            let matched: Vec<&(triage::Verdict, Category)> = verdicts
+                .iter()
+                .filter(|(v, _)| v.rule == Some(rule.id))
+                .filter(|(v, _)| !(rule.is_junk && conversational.contains(&v.id)))
+                .collect();
+            if matched.is_empty() {
+                continue;
+            }
+            let keep: Vec<String> = matched
+                .iter()
+                .filter(|(_, c)| !rule.is_junk && *c == Category::Important)
+                .map(|(v, _)| v.id.clone())
+                .collect();
+            let move_out: Vec<String> = matched
+                .iter()
+                .map(|(v, _)| v.id.clone())
+                .filter(|id| !keep.contains(id))
+                .collect();
+            // Already out of the inbox as promotions; the folder is their home now.
+            promotions.retain(|id| !move_out.contains(id) && !keep.contains(id));
+            if !self.dry_run {
+                file_into(&self.gmail, &self.db, self.account_id, &move_out, rule.folder_id, &rule.gmail_label_id, false).await?;
+                file_into(&self.gmail, &self.db, self.account_id, &keep, rule.folder_id, &rule.gmail_label_id, true).await?;
+            }
+            filed += matched.len();
+        }
+
         self.archive_promotions(&promotions).await?;
         Ok(TriageReport {
             triaged,
             promotions: promotions.len(),
+            filed,
         })
     }
 
@@ -889,4 +934,33 @@ mod tests {
             "Gmail returned 500: backend error"
         )));
     }
+}
+
+/// Files emails into a folder, in Gmail and here. `keep_in_inbox` only adds
+/// the folder's label, for mail that also belongs in front of the user.
+pub async fn file_into(
+    gmail: &GmailClient,
+    db: &Arc<Mutex<Db>>,
+    account_id: i64,
+    ids: &[String],
+    folder_id: i64,
+    label_id: &str,
+    keep_in_inbox: bool,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let remove: &[&str] = if keep_in_inbox { &[] } else { &[label::INBOX] };
+    gmail
+        .batch_modify(ids, &[label_id], remove)
+        .await
+        .context("filing mail into its folder in Gmail")?;
+    let db = db.lock().unwrap();
+    for id in ids {
+        db.apply_labels(account_id, id, &[label_id], remove)?;
+        if !keep_in_inbox {
+            db.set_message_folder(account_id, id, Some(folder_id))?;
+        }
+    }
+    Ok(())
 }

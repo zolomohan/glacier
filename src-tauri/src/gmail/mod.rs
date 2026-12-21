@@ -33,6 +33,9 @@ pub const GATEKEEPER_LABEL: &str = "Gatekeeper";
 /// Where Claude files the promotions it archives. A real Gmail label, so they
 /// can be found on the phone and in the web client too.
 pub const PROMOTIONS_LABEL: &str = "Glacier/Promotions";
+/// Junk is a set of labels under this prefix, one per kind of discarded
+/// mail, rather than Gmail's one Spam heap that empties itself after 30 days.
+pub const JUNK_PREFIX: &str = "Junk/";
 
 /// `batchModify` and `batchDelete` both cap at 1000 ids per call.
 const BATCH_LIMIT: usize = 1000;

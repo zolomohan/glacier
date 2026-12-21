@@ -226,6 +226,19 @@ pub struct MessageRecord {
     pub has_unsubscribe: bool,
 }
 
+/// A folder Claude keeps filled, and what belongs in it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartRule {
+    pub id: i64,
+    pub folder_id: i64,
+    pub name: String,
+    pub gmail_label_id: String,
+    pub description: String,
+    /// Under Junk/: its mail never reaches the inbox.
+    pub is_junk: bool,
+}
+
 /// One untriaged message, with what Claude is told about it.
 #[derive(Debug, Clone)]
 pub struct TriageRow {
@@ -889,6 +902,45 @@ impl Db {
                 account_id,
                 gmail_message_id,
                 serde_json::to_string(&labels)?,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Mirrors a label change just made in Gmail, so every screen reflects it
+    /// before the next sync. Unread and starred follow their labels.
+    pub fn apply_labels(
+        &self,
+        account_id: i64,
+        gmail_message_id: &str,
+        add: &[&str],
+        remove: &[&str],
+    ) -> Result<()> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT label_ids FROM messages
+                  WHERE account_id = ?1 AND gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else { return Ok(()) };
+        let mut labels: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        labels.retain(|l| !remove.contains(&l.as_str()) && !add.contains(&l.as_str()));
+        labels.extend(add.iter().map(|l| l.to_string()));
+        let unread = labels.iter().any(|l| l == "UNREAD");
+        let starred = labels.iter().any(|l| l == "STARRED");
+        self.conn.execute(
+            "UPDATE messages SET label_ids = ?3, is_unread = ?4, is_starred = ?5, updated_at = ?6
+              WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![
+                account_id,
+                gmail_message_id,
+                serde_json::to_string(&labels)?,
+                unread as i64,
+                starred as i64,
                 now_ms()
             ],
         )?;
@@ -1943,6 +1995,64 @@ impl Db {
         )?)
     }
 
+    /// Makes `folder_id` a smart folder with this description, or rewrites
+    /// the description if it already is one.
+    pub fn set_smart_rule(&self, account_id: i64, folder_id: i64, description: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO smart_rules (account_id, folder_id, description, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account_id, folder_id) DO UPDATE SET description = ?3",
+            params![account_id, folder_id, description.trim(), now_ms()],
+        )?;
+        Ok(self.conn.query_row(
+            "SELECT id FROM smart_rules WHERE account_id = ?1 AND folder_id = ?2",
+            params![account_id, folder_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn smart_rules(&self, account_id: i64) -> Result<Vec<SmartRule>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.folder_id, f.name, f.gmail_label_id, r.description
+             FROM smart_rules r JOIN folders f ON f.id = r.folder_id
+             WHERE r.account_id = ?1 ORDER BY f.name",
+        )?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                let name: String = r.get(2)?;
+                Ok(SmartRule {
+                    id: r.get(0)?,
+                    folder_id: r.get(1)?,
+                    is_junk: name.starts_with(crate::gmail::JUNK_PREFIX),
+                    name,
+                    gmail_label_id: r.get(3)?,
+                    description: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_smart_rule(&self, account_id: i64, folder_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM smart_rules WHERE account_id = ?1 AND folder_id = ?2",
+            params![account_id, folder_id],
+        )?;
+        Ok(())
+    }
+
+    /// A folder by its full name, e.g. "Flights" or "Junk/Marketing".
+    pub fn folder_named(&self, account_id: i64, name: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, gmail_label_id FROM folders WHERE account_id = ?1 AND name = ?2",
+                params![account_id, name.trim()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// The model triage uses, chosen in Settings.
     pub fn ai_model(&self) -> Result<Option<String>> {
         self.setting("ai_model")
@@ -2092,6 +2202,20 @@ fn migrate(conn: &Connection) -> Result<()> {
              from_category TEXT,
              to_category   TEXT NOT NULL,
              created_at INTEGER NOT NULL
+         )",
+        [],
+    )?;
+    // Folders Claude keeps filled: a description of what belongs, checked
+    // against every new email at triage. A folder under Junk/ is a discard
+    // rule, and its mail leaves the inbox for that section of Junk.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS smart_rules (
+             id          INTEGER PRIMARY KEY,
+             account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             folder_id   INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+             description TEXT    NOT NULL,
+             created_at  INTEGER NOT NULL,
+             UNIQUE (account_id, folder_id)
          )",
         [],
     )?;

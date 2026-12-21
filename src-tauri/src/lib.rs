@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod auth;
+pub mod chat;
 pub mod commands;
 pub mod config;
 pub mod db;
@@ -28,6 +29,7 @@ pub fn run() {
             // user's own profile.
             let dir = app.path().app_data_dir()?;
             let db = db::Db::open(&dir.join("who-dis.sqlite"))?;
+            chat::ensure_table(&db)?;
             let auth = auth::AuthClient::new()?;
             app.manage(commands::AppState::new(db, auth));
             Ok(())
@@ -77,6 +79,16 @@ pub fn run() {
             commands::triage_recent,
             commands::set_category,
             commands::set_sender_category,
+            chat::chat_ask,
+            chat::chat_stop,
+            chat::chat_list,
+            chat::chat_load,
+            chat::chat_save,
+            chat::chat_delete,
+            chat::chat_rename,
+            chat::list_smart_rules,
+            chat::delete_smart_rule,
+            chat::list_folder_emails,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

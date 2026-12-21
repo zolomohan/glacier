@@ -93,6 +93,14 @@ pub struct Example {
     pub category: Category,
 }
 
+/// A smart folder the user asked for, which triage keeps filled.
+#[derive(Debug, Clone)]
+pub struct RuleHint {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+}
+
 /// What Claude said about one message.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Verdict {
@@ -101,6 +109,9 @@ pub struct Verdict {
     pub kind: String,
     pub reason: String,
     pub confidence: Confidence,
+    /// The smart folder it belongs in, if any.
+    #[serde(default)]
+    pub rule: Option<i64>,
 }
 
 const INSTRUCTIONS: &str = "\
@@ -120,8 +131,18 @@ Return one result for every message, using its id exactly as given.";
 
 /// The system prompt: the fixed instructions, then the user's own examples.
 /// Kept stable between calls so it caches.
-pub fn system_prompt(examples: &[Example]) -> String {
+pub fn system_prompt(examples: &[Example], rules: &[RuleHint]) -> String {
     let mut out = INSTRUCTIONS.to_string();
+    if rules.is_empty() {
+        out.push_str("\n\nSet rule to null for every message.");
+    } else {
+        out.push_str(
+            "\n\nThe person keeps these folders. If a message clearly belongs in one, set rule to that folder's number; otherwise null. A folder under Junk/ means they never want to see that kind of mail.\n",
+        );
+        for r in rules {
+            out.push_str(&format!("- {}: {} \u{2014} {}\n", r.id, r.name, r.description));
+        }
+    }
     if !examples.is_empty() {
         out.push_str(
             "\n\nThis person has corrected earlier decisions. Follow their taste for similar mail:\n",
@@ -177,13 +198,14 @@ pub fn output_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "category", "kind", "reason", "confidence"],
+                    "required": ["id", "category", "kind", "reason", "confidence", "rule"],
                     "properties": {
                         "id": { "type": "string" },
                         "category": { "type": "string", "enum": ["important", "everyday", "promotion"] },
                         "kind": { "type": "string", "enum": KINDS },
                         "reason": { "type": "string" },
                         "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+                        "rule": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
                     },
                 },
             },
@@ -191,7 +213,12 @@ pub fn output_schema() -> Value {
     })
 }
 
-pub fn request_body(model: &str, inputs: &[TriageInput], examples: &[Example]) -> Value {
+pub fn request_body(
+    model: &str,
+    inputs: &[TriageInput],
+    examples: &[Example],
+    rules: &[RuleHint],
+) -> Value {
     let mut body = json!({
         "model": model,
         "max_tokens": 16000,
@@ -202,7 +229,7 @@ pub fn request_body(model: &str, inputs: &[TriageInput], examples: &[Example]) -
         },
         "system": [{
             "type": "text",
-            "text": system_prompt(examples),
+            "text": system_prompt(examples, rules),
             "cache_control": { "type": "ephemeral" },
         }],
         "messages": [{ "role": "user", "content": user_content(inputs) }],
@@ -265,8 +292,9 @@ async fn triage_batch(
     model: &str,
     inputs: &[TriageInput],
     examples: &[Example],
+    rules: &[RuleHint],
 ) -> Result<Vec<Verdict>, String> {
-    let body = request_body(model, inputs, examples);
+    let body = request_body(model, inputs, examples, rules);
     let betas: &[&str] = if ai::supports_fallbacks(model) { &[ai::FALLBACK_BETA] } else { &[] };
     let send = |body: &Value, betas: &[&str]| {
         ai::request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
@@ -307,6 +335,7 @@ pub async fn triage(
     model: &str,
     inputs: Vec<TriageInput>,
     examples: &[Example],
+    rules: &[RuleHint],
 ) -> Result<Vec<(Verdict, Category)>, String> {
     if inputs.is_empty() {
         return Ok(Vec::new());
@@ -317,7 +346,7 @@ pub async fn triage(
         .map(|batch| {
             let client = &client;
             async move {
-                let r = triage_batch(client, cred, model, &batch, examples).await;
+                let r = triage_batch(client, cred, model, &batch, examples, rules).await;
                 (batch, r)
             }
         })
@@ -369,6 +398,7 @@ mod tests {
             kind: kind.into(),
             reason: "r".into(),
             confidence,
+            rule: None,
         }
     }
 
@@ -410,7 +440,7 @@ mod tests {
             "content": [
                 { "type": "thinking", "thinking": "" },
                 { "type": "text", "text": r#"{"results":[
-                    {"id":"a","category":"promotion","kind":"marketing","reason":"Sale","confidence":"high"},
+                    {"id":"a","category":"promotion","kind":"marketing","reason":"Sale","confidence":"high","rule":3},
                     {"id":"zzz","category":"important","kind":"person","reason":"x","confidence":"high"}
                 ]}"# }
             ]
@@ -419,6 +449,7 @@ mod tests {
         assert_eq!(got.len(), 1, "an id that wasn't asked about is dropped");
         assert_eq!(got[0].category, Category::Promotion);
         assert_eq!(got[0].reason, "Sale");
+        assert_eq!(got[0].rule, Some(3));
     }
 
     #[test]
@@ -429,12 +460,12 @@ mod tests {
 
     #[test]
     fn the_request_carries_the_schema_and_caches_the_instructions() {
-        let body = request_body("claude-opus-5-5", &[input("a")], &[]);
+        let body = request_body("claude-opus-5-5", &[input("a")], &[], &[]);
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["fallbacks"], "default");
         assert!(body.get("temperature").is_none());
-        let haiku = request_body("claude-haiku-5-5", &[input("a")], &[]);
+        let haiku = request_body("claude-haiku-5-5", &[input("a")], &[], &[]);
         assert!(haiku.get("fallbacks").is_none());
     }
 
@@ -444,11 +475,13 @@ mod tests {
             sender_email: "news@paper.example".into(),
             subject: Some("Morning briefing".into()),
             category: Category::Important,
-        }]);
+        }], &[]);
         assert!(p.contains("news@paper.example"));
         assert!(p.contains("Morning briefing"));
         assert!(p.contains("important"));
-        assert!(!system_prompt(&[]).contains("corrected"));
+        assert!(!system_prompt(&[], &[]).contains("corrected"));
+        let with_rule = system_prompt(&[], &[RuleHint { id: 7, name: "Flights".into(), description: "airline bookings".into() }]);
+        assert!(with_rule.contains("7: Flights"));
     }
 
     #[test]
