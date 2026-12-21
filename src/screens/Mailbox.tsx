@@ -38,6 +38,7 @@ export function Mailbox({
   refreshKey,
   onAsk,
   onDiscard,
+  onAskAttachment,
   onCountsChanged,
 }: {
   view: View;
@@ -47,6 +48,7 @@ export function Mailbox({
   refreshKey: number;
   onAsk: (email: ReaderEmail) => void;
   onDiscard: (email: ReaderEmail) => void;
+  onAskAttachment: (email: ReaderEmail, filename: string) => void;
   onCountsChanged: () => void;
 }) {
   const [messages, setMessages] = useState<MessageSummary[] | null>(null);
@@ -164,7 +166,7 @@ export function Mailbox({
       </section>
       <section className="mail-reader-pane">
         {open ? (
-          <Reader email={open} onGone={gone} onChanged={patch} onAsk={onAsk} onDiscard={onDiscard} />
+          <Reader email={open} onGone={gone} onChanged={patch} onAsk={onAsk} onDiscard={onDiscard} onAskAttachment={onAskAttachment} />
         ) : (
           <div className="reader-empty">
             <Icon name="mail-open" size={28} />

@@ -10,7 +10,7 @@ import { Chat } from './screens/Chat';
 import { Mailbox } from './screens/Mailbox';
 import { Settings } from './screens/Settings';
 import { api, errorText, isDesktop, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
-import { ask, bringEmails, newChat } from './lib/chat';
+import { ask, bringEmails, newChat, prefill } from './lib/chat';
 import { spring } from './lib/motion';
 import { toast, toastError } from './lib/toasts';
 
@@ -184,6 +184,11 @@ export default function App() {
     setRoute('chat');
   };
 
+  const askAttachment = (email: ReaderEmail, filename: string) => {
+    askAbout(email);
+    prefill(`What's in ${filename}?`);
+  };
+
   const discard = (email: ReaderEmail) => {
     bringEmails([{ id: email.id, from: email.fromName ? `${email.fromName} <${email.from}>` : email.from, subject: email.subject ?? '' }]);
     setPeek(null);
@@ -266,6 +271,7 @@ export default function App() {
                     }}
                     onAsk={askAbout}
                     onDiscard={discard}
+                    onAskAttachment={askAttachment}
                     onClose={() => setPeek(null)}
                   />
                 </motion.aside>
@@ -292,6 +298,7 @@ export default function App() {
             refreshKey={refreshKey}
             onAsk={askAbout}
             onDiscard={discard}
+            onAskAttachment={askAttachment}
             onCountsChanged={loadSide}
           />
         )}

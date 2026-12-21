@@ -58,6 +58,8 @@ function lookupLabel(part: Part & { kind: 'lookup' }): string {
       return part.done ? 'Read an email' : 'Reading an email';
     case 'mailbox_overview':
       return part.done ? 'Looked over your mailbox' : 'Looking over your mailbox';
+    case 'open_attachment':
+      return part.file ? `${part.done ? 'Opened' : 'Opening'} ${part.file}` : part.done ? 'Opened an attachment' : 'Opening an attachment';
     case 'list_folders':
       return part.done ? 'Looked at your folders' : 'Looking at your folders';
     default:
@@ -85,7 +87,7 @@ function LookupLine({ part, onOpenEmail }: { part: Part & { kind: 'lookup' }; on
         onClick={() => setOpen((o) => !o)}
         disabled={emails.length === 0 && !part.error}
       >
-        <Icon name={part.done ? (part.tool === 'read_email' ? 'mail-open' : 'search') : 'refresh-cw'} size={13} className={part.done ? '' : 'spin'} />
+        <Icon name={part.done ? (part.tool === 'read_email' ? 'mail-open' : part.tool === 'open_attachment' ? 'paperclip' : 'search') : 'refresh-cw'} size={13} className={part.done ? '' : 'spin'} />
         <span>{lookupLabel(part)}</span>
         {detail && <span className="ask-lookup-detail">{detail}</span>}
         {(emails.length > 0 || part.error) && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />}

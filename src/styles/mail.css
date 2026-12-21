@@ -529,3 +529,32 @@
   .chat-layout.has-peek { grid-template-columns: minmax(0, 1fr); }
   .chat-layout.has-peek > .main-scroll { display: none; }
 }
+
+/* An email's attachments, under its header. */
+.reader-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 22px 12px; }
+.reader-file {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.reader-file button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+.reader-file button:hover:not(:disabled) { background: var(--surface-3); }
+.reader-file button:disabled { opacity: 0.6; cursor: progress; }
+.reader-file svg { color: var(--ink-3); flex-shrink: 0; }
+.reader-file-name { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-file small { color: var(--ink-3); font-size: 11.5px; }
+.reader-file-ask { border-left: 1px solid var(--line-soft) !important; padding: 6px 8px !important; }

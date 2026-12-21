@@ -52,9 +52,17 @@ export interface MessageSummary {
   ai_reason: string | null;
 }
 
+export interface Attachment {
+  part: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+}
+
 export interface MessageBody {
   html: string | null;
   text: string | null;
+  attachments?: Attachment[];
 }
 
 export interface Folder {
@@ -183,6 +191,8 @@ export const api = {
     }),
   counts: () => invoke<Counts>('counts'),
   getMessageBody: (messageId: string) => invoke<MessageBody>('get_message_body', { messageId }),
+  /** Saves an attachment to Downloads and opens it; resolves to where. */
+  openAttachment: (messageId: string, part: string) => invoke<string>('open_attachment', { messageId, part }),
   listFolders: () => invoke<Folder[]>('list_folders'),
   deleteFolder: (folderId: number) => invoke<void>('delete_folder', { folderId }),
 

@@ -36,6 +36,7 @@ export function Reader({
   onChanged,
   onAsk,
   onDiscard,
+  onAskAttachment,
   onClose,
 }: {
   email: ReaderEmail;
@@ -45,8 +46,11 @@ export function Reader({
   onChanged: (patch: Partial<ReaderEmail>) => void;
   onAsk: (email: ReaderEmail) => void;
   onDiscard: (email: ReaderEmail) => void;
+  /** Hands the email to the chat with a question about one attachment. */
+  onAskAttachment?: (email: ReaderEmail, filename: string) => void;
   onClose?: () => void;
 }) {
+  const [opening, setOpening] = useState<string | null>(null);
   const [body, setBody] = useState<MessageBody | null>(null);
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState('');
@@ -174,6 +178,44 @@ export function Reader({
         )}
       </div>
 
+      {body?.attachments && body.attachments.length > 0 && (
+        <div className="reader-files">
+          {body.attachments.map((a) => (
+            <span key={a.part} className="reader-file">
+              <button
+                className="reader-file-open"
+                disabled={opening === a.part}
+                title="Save to Downloads and open"
+                onClick={async () => {
+                  setOpening(a.part);
+                  try {
+                    await api.openAttachment(email.id, a.part);
+                  } catch (e) {
+                    toastError(errorText(e));
+                  } finally {
+                    setOpening(null);
+                  }
+                }}
+              >
+                <Icon name="paperclip" size={13} />
+                <span className="reader-file-name">{a.filename}</span>
+                <small>{fileSize(a.size)}</small>
+              </button>
+              {onAskAttachment && (
+                <button
+                  className="reader-file-ask"
+                  title="Ask Claude about this file"
+                  aria-label={`Ask Claude about ${a.filename}`}
+                  onClick={() => onAskAttachment(email, a.filename)}
+                >
+                  <Icon name="sparkles" size={13} />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
       <EmailBody body={body} />
 
       {replying && (
@@ -208,4 +250,10 @@ export function Reader({
       )}
     </article>
   );
+}
+
+function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }

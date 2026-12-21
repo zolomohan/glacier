@@ -679,6 +679,7 @@ pub async fn unblock(
 pub struct MessageBody {
     pub html: Option<String>,
     pub text: Option<String>,
+    pub attachments: Vec<crate::gmail::Attachment>,
 }
 
 /// The full message body, fetched on demand rather than cached.
@@ -705,14 +706,59 @@ pub async fn get_message_body(
 
     let html = extract_part(&message, "text/html");
     let text = extract_part(&message, "text/plain");
+    let attachments = message.attachments();
     if html.is_none() && text.is_none() {
         // Better the snippet than an empty pane.
         return Ok(MessageBody {
             html: None,
             text: Some(message.snippet.clone()),
+            attachments,
         });
     }
-    Ok(MessageBody { html, text })
+    Ok(MessageBody { html, text, attachments })
+}
+
+/// Saves an attachment to Downloads and opens it in its own app.
+#[tauri::command]
+pub async fn open_attachment(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    message_id: String,
+    part: String,
+) -> CmdResult<String> {
+    use tauri::Manager;
+    use tauri_plugin_opener::OpenerExt;
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let (info, bytes) = match session.gmail.attachment(&message_id, &part).await {
+        Ok(x) => x,
+        Err(e) => return fail(e),
+    };
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    // Only the file's own name: a sender's "../../x" goes nowhere.
+    let name: String = std::path::Path::new(&info.filename)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .unwrap_or_else(|| "attachment".into());
+    let mut path = dir.join(&name);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s.to_string(), format!(".{e}")),
+        None => (name.clone(), String::new()),
+    };
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    std::fs::write(&path, &bytes).map_err(|e| format!("Couldn't save {name}: {e}"))?;
+    let shown = path.to_string_lossy().into_owned();
+    app.opener()
+        .open_path(&shown, None::<&str>)
+        .map_err(|e| format!("Saved to {shown}, but couldn't open it: {e}"))?;
+    Ok(shown)
 }
 
 // ---- gatekeeper decisions ----

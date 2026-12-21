@@ -48,6 +48,8 @@ export interface Lookup {
   /** What a search found, for its cards. */
   emails?: EmailRow[];
   total?: number;
+  /** The attachment it opened. */
+  file?: string;
 }
 
 export interface Change {
@@ -159,9 +161,17 @@ function findLast<T>(list: T[], test: (x: T) => boolean): number {
   return -1;
 }
 
-function searchResult(v: unknown): { emails?: EmailRow[]; total?: number } {
-  const r = v as { emails?: EmailRow[]; total?: number } | null;
-  return Array.isArray(r?.emails) ? { emails: r!.emails, total: r!.total } : {};
+function searchResult(v: unknown): { emails?: EmailRow[]; total?: number; file?: string } {
+  const r = v as { emails?: EmailRow[]; total?: number; filename?: string } | null;
+  if (Array.isArray(r?.emails)) return { emails: r!.emails, total: r!.total };
+  if (typeof r?.filename === 'string') return { file: r.filename };
+  // An opened attachment, read back from the transcript: its first block names it.
+  if (Array.isArray(v)) {
+    const head = (v as { type?: string; text?: string }[])[0];
+    const m = head?.type === 'text' ? head.text?.match(/^Attachment (.+?) \(/) : null;
+    if (m) return { file: m[1] };
+  }
+  return {};
 }
 
 function onProgress(p: ChatProgress) {

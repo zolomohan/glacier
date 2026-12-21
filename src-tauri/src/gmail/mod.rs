@@ -72,6 +72,10 @@ pub struct Header {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Payload {
+    #[serde(rename = "partId")]
+    pub part_id: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
     #[serde(default)]
     pub headers: Vec<Header>,
     #[serde(rename = "mimeType")]
@@ -86,6 +90,19 @@ pub struct Payload {
 pub struct Body {
     pub size: Option<i64>,
     pub data: Option<String>,
+    /// Set instead of `data` for an attachment too big to send inline.
+    #[serde(rename = "attachmentId")]
+    pub attachment_id: Option<String>,
+}
+
+/// A file attached to a message. Named by its MIME part id, which stays
+/// the same across fetches, unlike Gmail's attachment ids.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Attachment {
+    pub part: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -153,6 +170,40 @@ impl Message {
             .as_deref()
             .and_then(|d| d.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// Every part with a file name: the message's attachments, inline
+    /// images included.
+    pub fn attachments(&self) -> Vec<Attachment> {
+        fn walk(p: &Payload, out: &mut Vec<Attachment>) {
+            if let (Some(name), Some(part)) = (p.filename.as_deref().filter(|n| !n.is_empty()), p.part_id.as_deref()) {
+                out.push(Attachment {
+                    part: part.to_string(),
+                    filename: name.to_string(),
+                    mime_type: p.mime_type.clone().unwrap_or_else(|| "application/octet-stream".into()),
+                    size: p.body.as_ref().and_then(|b| b.size).unwrap_or(0),
+                });
+            }
+            for c in &p.parts {
+                walk(c, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(p) = &self.payload {
+            walk(p, &mut out);
+        }
+        out
+    }
+
+    /// The MIME part with this id.
+    pub fn part(&self, id: &str) -> Option<&Payload> {
+        fn walk<'a>(p: &'a Payload, id: &str) -> Option<&'a Payload> {
+            if p.part_id.as_deref() == Some(id) {
+                return Some(p);
+            }
+            p.parts.iter().find_map(|c| walk(c, id))
+        }
+        walk(self.payload.as_ref()?, id)
     }
 
     pub fn has_label(&self, label: &str) -> bool {
@@ -355,6 +406,36 @@ impl GmailClient {
     }
 
     // ---- reads ----
+
+    /// One attachment's bytes, by the message's MIME part id.
+    pub async fn attachment(&self, message_id: &str, part: &str) -> Result<(Attachment, Vec<u8>)> {
+        let m = self.get_message_full(message_id).await?;
+        let info = m
+            .attachments()
+            .into_iter()
+            .find(|a| a.part == part)
+            .with_context(|| format!("that email has no attachment {part}"))?;
+        let body = m.part(part).and_then(|p| p.body.clone()).unwrap_or_default();
+        let data = match (body.data, body.attachment_id) {
+            (Some(d), _) => d,
+            (None, Some(aid)) => {
+                #[derive(Deserialize)]
+                struct Data {
+                    data: String,
+                }
+                self.get_json::<Data>(format!("{API_BASE}/messages/{message_id}/attachments/{aid}"))
+                    .await?
+                    .data
+            }
+            (None, None) => anyhow::bail!("the attachment {} is empty", info.filename),
+        };
+        use base64::Engine as _;
+        let cleaned: String = data.chars().filter(|c| !c.is_whitespace() && *c != '=').collect();
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(cleaned)
+            .context("decoding the attachment")?;
+        Ok((info, bytes))
+    }
 
     pub async fn profile(&self) -> Result<Profile> {
         self.get_json(format!("{API_BASE}/profile")).await

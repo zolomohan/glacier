@@ -46,6 +46,7 @@ pub fn run() {
             commands::counts,
             commands::list_gatekeeper_senders,
             commands::get_message_body,
+            commands::open_attachment,
             commands::list_blocked,
             commands::list_allowed,
             commands::list_inbox_senders,
