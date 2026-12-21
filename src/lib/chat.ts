@@ -262,22 +262,59 @@ export async function refreshChats() {
   }
 }
 
+// The chat that was open, reopened at launch.
+const LAST_KEY = 'glacier.chat.last';
+function remember(id: string | null) {
+  try {
+    if (id) localStorage.setItem(LAST_KEY, id);
+    else localStorage.removeItem(LAST_KEY);
+  } catch {
+    /* this visit only */
+  }
+}
+
+/** Reopens the chat that was open when the app last closed. */
+export async function restoreLastChat() {
+  let id: string | null = null;
+  try {
+    id = localStorage.getItem(LAST_KEY);
+  } catch {
+    /* nothing to restore */
+  }
+  if (id && !state.chatId && state.messages.length === 0) await openChat(id);
+}
+
 export async function openChat(id: string) {
   if (state.run || id === state.chatId) return;
   try {
     const chat = await api.chatLoad(id);
-    if (!chat) return void refreshChats();
+    if (!chat) {
+      remember(null);
+      return void refreshChats();
+    }
     for (const p of chat.pending) titles.set(p.id, p.title);
+    // A question the app quit before answering goes back in the composer.
+    let messages = chat.messages as { role: string; content: unknown }[];
+    let returned: string | null = null;
+    const last = messages[messages.length - 1];
+    if (last?.role === 'user' && !(Array.isArray(last.content) && last.content.some((b) => (b as { type?: string }).type === 'tool_result'))) {
+      messages = messages.slice(0, -1);
+      returned =
+        typeof last.content === 'string'
+          ? last.content
+          : ((last.content as { type?: string; text?: string }[]).find((b) => b.type === 'text' && !b.text?.startsWith(SELECTED))?.text ?? null);
+    }
+    remember(chat.id);
     set({
       chatId: chat.id,
       title: chat.title,
-      messages: chat.messages,
+      messages,
       pending: chat.pending,
       decisions: {},
       live: null,
       asking: null,
       error: null,
-      returned: null,
+      returned,
       selection: null,
     });
   } catch (err) {
@@ -320,9 +357,16 @@ export async function ask(question: string) {
   if (!q || state.run || state.pending.length > 0) return;
   const before = state.messages;
   const content = selection ? [{ type: 'text', text: q }, { type: 'text', text: selectionText(selection) }] : q;
-  if (!state.chatId) set({ chatId: crypto.randomUUID(), title: q.replace(/\s+/g, ' ').slice(0, 80) });
+  if (!state.chatId) {
+    set({ chatId: crypto.randomUUID(), title: q.replace(/\s+/g, ' ').slice(0, 80) });
+    remember(state.chatId);
+  }
   set({ selection: null, askingSelection: selection });
-  await send([...before, { role: 'user', content }], before, q);
+  const asked = [...before, { role: 'user', content }];
+  // Saved before Claude answers, so a question survives the app quitting
+  // mid-answer: reopened, it comes back in the composer to send again.
+  void api.chatSave(state.chatId!, state.title, asked, []).then(refreshChats).catch(() => {});
+  await send(asked, before, q);
 }
 
 export function decide(id: string, applied: boolean) {
@@ -352,6 +396,7 @@ export function stop() {
 
 export function newChat() {
   if (state.run) stop();
+  remember(null);
   set({
     chatId: null,
     title: '',

@@ -10,7 +10,7 @@ import { Chat } from './screens/Chat';
 import { Mailbox } from './screens/Mailbox';
 import { Settings } from './screens/Settings';
 import { api, errorText, isDesktop, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
-import { ask, bringEmails, newChat, prefill } from './lib/chat';
+import { ask, bringEmails, newChat, prefill, restoreLastChat } from './lib/chat';
 import { spring } from './lib/motion';
 import { toast, toastError } from './lib/toasts';
 
@@ -110,6 +110,7 @@ export default function App() {
   useEffect(() => {
     if (!account) return;
     void loadSide();
+    void restoreLastChat();
     if (!account.initial_sync_done) void sync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.email]);
