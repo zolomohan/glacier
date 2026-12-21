@@ -38,6 +38,11 @@ pub struct AppState {
     pub db: Arc<Mutex<Db>>,
     pub auth: Arc<AuthClient>,
     pub session: tokio::sync::Mutex<Option<Arc<Session>>>,
+    /// Held while an account is being opened. The screens all ask for the
+    /// session at once on launch; without this each of them reopened the
+    /// account itself, rewriting its Keychain entry and refreshing its token
+    /// in parallel, which is what kept bringing the Keychain prompt back.
+    opening: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -46,10 +51,17 @@ impl AppState {
             db: Arc::new(Mutex::new(db)),
             auth: Arc::new(auth),
             session: tokio::sync::Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
         }
     }
 
     async fn session(&self) -> Result<Arc<Session>> {
+        if let Some(session) = self.session.lock().await.clone() {
+            return Ok(session);
+        }
+        // One opener at a time. Whoever waited here finds the session the
+        // first one opened, instead of opening the account again.
+        let _opening = self.opening.lock().await;
         if let Some(session) = self.session.lock().await.clone() {
             return Ok(session);
         }
@@ -299,6 +311,9 @@ pub async fn switch_account(
         }
     };
 
+    // Holds off a launch-time restore while the switch runs, so the two
+    // can't open different accounts over each other.
+    let _opening = state.opening.lock().await;
     // Drop the old session first: leaving it in place while the new one is
     // opened would let a slow request finish against the previous mailbox and
     // write its results under the new account.
