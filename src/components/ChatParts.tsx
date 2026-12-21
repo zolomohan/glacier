@@ -1,0 +1,274 @@
+import { useState } from 'react';
+import { Icon } from './Icon';
+import { Button } from './ui';
+import { ChatMarkdown } from './ChatMarkdown';
+import type { Part } from '../lib/chat';
+import { CATEGORY_LABEL, when, type EmailRow, type PendingChange } from '../lib/api';
+
+/* The pieces of the chat: an answer as it streams, the lookups behind it
+   (a search shows the emails it found), and a change's card. */
+
+export function Answer({
+  parts,
+  live = false,
+  onOpenEmail,
+}: {
+  parts: Part[];
+  live?: boolean;
+  onOpenEmail?: (email: EmailRow) => void;
+}) {
+  const lastText = parts.length > 0 && parts[parts.length - 1].kind === 'text';
+  return (
+    <div className="ask-a">
+      {parts.map((p, i) =>
+        p.kind === 'text' ? (
+          <ChatMarkdown key={i} text={p.text} />
+        ) : p.kind === 'lookup' ? (
+          <LookupLine key={i} part={p} onOpenEmail={onOpenEmail} />
+        ) : (
+          <div key={i} className={`ask-change is-${p.status}`}>
+            <Icon name={p.status === 'applied' ? 'check' : p.status === 'declined' ? 'x' : 'alert-circle'} size={14} />
+            <span>
+              <strong>{p.status === 'applied' ? 'Done' : p.status === 'declined' ? 'Declined' : 'Couldn’t do it'}</strong>{' '}
+              {p.title}
+              {p.error && <em> · {p.error}</em>}
+            </span>
+          </div>
+        ),
+      )}
+      {live && !lastText && (
+        <div className="ask-thinking">
+          <span />
+          <span />
+          <span />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function lookupLabel(part: Part & { kind: 'lookup' }): string {
+  const input = (part.input ?? {}) as { about?: string; folder?: string };
+  const about = input.about?.trim().replace(/\.$/, '');
+  switch (part.tool) {
+    case 'find_emails':
+      if (about) return `${part.done ? 'Searched for' : 'Searching for'} ${about}`;
+      return part.done ? 'Searched your mail' : 'Searching your mail';
+    case 'read_email':
+      return part.done ? 'Read an email' : 'Reading an email';
+    case 'mailbox_overview':
+      return part.done ? 'Looked over your mailbox' : 'Looking over your mailbox';
+    case 'list_folders':
+      return part.done ? 'Looked at your folders' : 'Looking at your folders';
+    default:
+      return part.tool;
+  }
+}
+
+/** How many emails a search shows before it offers the rest. */
+const FIRST = 3;
+
+function LookupLine({ part, onOpenEmail }: { part: Part & { kind: 'lookup' }; onOpenEmail?: (email: EmailRow) => void }) {
+  const [open, setOpen] = useState(false);
+  const emails = part.emails ?? [];
+  const detail = !part.done
+    ? 'looking…'
+    : part.error
+      ? 'failed'
+      : part.total !== undefined
+        ? `${part.total.toLocaleString()} ${part.total === 1 ? 'email' : 'emails'}`
+        : null;
+  return (
+    <div className={`ask-lookup ${part.error ? 'is-error' : ''}`}>
+      <button
+        className="ask-lookup-line"
+        onClick={() => setOpen((o) => !o)}
+        disabled={emails.length === 0 && !part.error}
+      >
+        <Icon name={part.done ? (part.tool === 'read_email' ? 'mail-open' : 'search') : 'refresh-cw'} size={13} className={part.done ? '' : 'spin'} />
+        <span>{lookupLabel(part)}</span>
+        {detail && <span className="ask-lookup-detail">{detail}</span>}
+        {(emails.length > 0 || part.error) && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />}
+      </button>
+      {open && part.error && (
+        <div className="ask-lookup-body">
+          <p>{part.error}</p>
+        </div>
+      )}
+      {open && emails.length > 0 && <EmailStack emails={emails} onOpen={onOpenEmail} />}
+    </div>
+  );
+}
+
+/** Emails as the chat shows them: the sender, the subject, Claude's line. */
+export function EmailStack({
+  emails,
+  onOpen,
+  first = FIRST,
+  more = 0,
+}: {
+  emails: EmailRow[];
+  onOpen?: (email: EmailRow) => void;
+  first?: number;
+  /** How many beyond `emails` aren't listed at all. */
+  more?: number;
+}) {
+  const [all, setAll] = useState(false);
+  const shown = all ? emails : emails.slice(0, first);
+  const hidden = emails.length - shown.length;
+  return (
+    <div className="email-stack">
+      {shown.map((e) => (
+        <EmailMini key={e.id} email={e} onOpen={onOpen} />
+      ))}
+      {hidden > 0 && (
+        <button className="email-stack-more" onClick={() => setAll(true)}>
+          Show {hidden} more
+        </button>
+      )}
+      {all && more > 0 && <p className="email-stack-more is-static">and {more.toLocaleString()} more</p>}
+    </div>
+  );
+}
+
+function EmailMini({ email, onOpen }: { email: EmailRow; onOpen?: (email: EmailRow) => void }) {
+  const name = email.from_name || email.from;
+  return (
+    <button className={`email-mini ${email.unread ? 'is-unread' : ''}`} onClick={() => onOpen?.(email)} disabled={!onOpen}>
+      <Avatar name={name} size={28} />
+      <span className="email-mini-text">
+        <span className="email-mini-top">
+          <strong>{name}</strong>
+          <span className="email-mini-when">{when(email.received_at)}</span>
+        </span>
+        <span className="email-mini-subject">{email.subject || '(no subject)'}</span>
+        {email.reason && (
+          <span className="email-mini-reason">
+            <Icon name="sparkles" size={11} />
+            {email.category ? `${CATEGORY_LABEL[email.category]} · ` : ''}
+            {email.reason}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+/** Someone's initial on a colour picked from their name, the same each time. */
+export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
+  const letter = name.replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?';
+  let hash = 0;
+  for (const ch of name.toLowerCase()) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+  const hue = Math.abs(hash) % 360;
+  return (
+    <span
+      className="avatar"
+      style={{ width: size, height: size, fontSize: size * 0.42, background: `hsl(${hue} 42% 88%)`, color: `hsl(${hue} 45% 28%)` }}
+      aria-hidden
+    >
+      {letter}
+    </span>
+  );
+}
+
+const KINDS: Record<string, { label: string; icon: string; danger?: boolean }> = {
+  archive_emails: { label: 'Archive', icon: 'archive' },
+  trash_emails: { label: 'Trash', icon: 'trash-2', danger: true },
+  mark_read: { label: 'Read state', icon: 'mail-open' },
+  star_emails: { label: 'Star', icon: 'star' },
+  move_emails: { label: 'Move', icon: 'inbox' },
+  always_treat_sender: { label: 'Sender rule', icon: 'user-round' },
+  block_sender: { label: 'Block', icon: 'ban', danger: true },
+  send_reply: { label: 'Reply', icon: 'send' },
+  create_smart_folder: { label: 'Smart folder', icon: 'folder-plus' },
+  file_emails: { label: 'File', icon: 'folder' },
+};
+
+/**
+ * One change Claude wants to make, on a card of its own: what it is, the
+ * reply's text or the folder's rule, and the emails it touches. Its own
+ * Apply and Decline sit at the bottom.
+ */
+export function PendingCard({
+  change,
+  decision,
+  index,
+  count,
+  onDecide,
+  onOpenEmail,
+}: {
+  change: PendingChange;
+  decision?: boolean;
+  index: number;
+  count: number;
+  onDecide: (id: string, applied: boolean) => void;
+  onOpenEmail?: (email: EmailRow) => void;
+}) {
+  const kind = KINDS[change.tool] ?? { label: 'Change', icon: 'pencil' };
+  const junk = change.tool === 'create_smart_folder' && change.title.includes('Junk/');
+  const decided = decision !== undefined;
+  return (
+    <div className={`ask-pending-card ${decided ? 'is-decided' : ''} ${junk ? 'is-junk' : ''}`}>
+      <div className="apc-head">
+        <span className="apc-badge">
+          <Icon name={junk ? 'ban' : kind.icon} size={15} />
+        </span>
+        <div className="apc-heading">
+          <span className="apc-kind">
+            {junk ? 'Junk rule' : kind.label}
+            {count > 1 && (
+              <span className="apc-step">
+                {' '}
+                · {index + 1} of {count}
+              </span>
+            )}
+          </span>
+          <strong>{change.title}</strong>
+        </div>
+        {decided && (
+          <span className={`apc-said ${decision ? 'is-yes' : 'is-no'}`}>
+            <Icon name={decision ? 'check' : 'x'} size={13} strokeWidth={2.6} />
+            {decision ? 'Will apply' : 'Will decline'}
+          </span>
+        )}
+      </div>
+
+      {change.body && (
+        <div className={change.tool === 'send_reply' ? 'apc-letter' : 'apc-rule'}>
+          {change.tool === 'create_smart_folder' && (
+            <span className="apc-rule-label">
+              <Icon name="sparkles" size={12} /> Claude files new mail here when it is
+            </span>
+          )}
+          <p>{change.body}</p>
+        </div>
+      )}
+
+      {change.emails.length > 0 && (
+        <div className="apc-rows">
+          {change.emails.length > 1 && (
+            <div className="apc-rows-head">
+              {change.tool === 'send_reply' ? 'In reply to' : `Touches ${change.emails.length.toLocaleString()} emails`}
+            </div>
+          )}
+          <EmailStack emails={change.emails} onOpen={onOpenEmail} first={4} />
+        </div>
+      )}
+
+      {!decided && (
+        <div className="apc-actions">
+          <Button tone="ghost" onClick={() => onDecide(change.id, false)}>
+            Decline
+          </Button>
+          <Button
+            tone={kind.danger ? 'danger' : 'primary'}
+            icon={change.tool === 'send_reply' ? 'send' : 'check'}
+            onClick={() => onDecide(change.id, true)}
+          >
+            {change.tool === 'send_reply' ? 'Send' : 'Apply'}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}

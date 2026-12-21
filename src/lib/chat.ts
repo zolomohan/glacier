@@ -1,0 +1,479 @@
+import { useSyncExternalStore } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { api, errorText, isDesktop, type ChatProgress, type ChatSummary, type EmailRow, type PendingChange } from './api';
+
+/**
+ * The conversation with Claude, the way Flow's Ask keeps it. It lives here
+ * rather than in the screen, so opening an email and coming back finds it
+ * where it was, and an answer on its way keeps arriving meanwhile.
+ *
+ * `messages` is the Claude API's own transcript, thinking and tool calls
+ * included. It goes back to Rust whole with every question, and the screen
+ * reads what it shows out of it.
+ *
+ * When Claude wants to change something (archive, reply, file, make a
+ * folder) the reply comes back with those changes `pending`. Each is applied
+ * or declined here; once all have an answer the conversation carries on.
+ * Every chat is saved after each reply, so it can be opened again.
+ */
+
+/** How an email picked in a mail list is handed to a question: this line,
+ *  then one line per email, its id first. Never drawn as the question. */
+export const SELECTED = 'Emails the user picked:';
+
+/** Emails waiting in the composer for the question about them. */
+export interface Selection {
+  emails: { id: string; from: string; subject: string }[];
+}
+
+const WRITE_TOOLS = new Set([
+  'archive_emails',
+  'trash_emails',
+  'mark_read',
+  'star_emails',
+  'move_emails',
+  'always_treat_sender',
+  'block_sender',
+  'send_reply',
+  'create_smart_folder',
+  'file_emails',
+]);
+export const isWriteTool = (tool: string) => WRITE_TOOLS.has(tool);
+
+export interface Lookup {
+  tool: string;
+  input?: unknown;
+  done: boolean;
+  error?: string;
+  /** What a search found, for its cards. */
+  emails?: EmailRow[];
+  total?: number;
+}
+
+export interface Change {
+  tool: string;
+  title: string;
+  status: 'applied' | 'declined' | 'failed';
+  error?: string;
+}
+
+export type Part =
+  | { kind: 'text'; text: string }
+  | ({ kind: 'lookup' } & Lookup)
+  | ({ kind: 'change' } & Change);
+
+export interface Turn {
+  question: string;
+  selected: Selection['emails'];
+  answer: Part[];
+}
+
+interface State {
+  chatId: string | null;
+  title: string;
+  chats: ChatSummary[];
+  selection: Selection | null;
+  askingSelection: Selection | null;
+  messages: unknown[];
+  live: Part[] | null;
+  run: string | null;
+  asking: string | null;
+  pending: PendingChange[];
+  decisions: Record<string, boolean>;
+  error: string | null;
+  returned: string | null;
+}
+
+type LookupPart = Part & { kind: 'lookup' };
+
+/** What each change was called on its card, so a declined one still reads
+ *  as what it was. */
+const titles = new Map<string, string>();
+
+// ------------------------------------------------------------- auto mode
+//
+// With auto mode on, every change Claude proposes is applied as it comes.
+// ⇧Tab turns it on and off; it's remembered on this Mac.
+
+const AUTO_KEY = 'glacier.chat.auto';
+let auto = (() => {
+  try {
+    return localStorage.getItem(AUTO_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+const autoSubscribers = new Set<() => void>();
+
+export function setAutoMode(on: boolean) {
+  if (on === auto) return;
+  auto = on;
+  try {
+    localStorage.setItem(AUTO_KEY, on ? '1' : '0');
+  } catch {
+    /* for this visit only */
+  }
+  autoSubscribers.forEach((f) => f());
+  if (auto && !state.run && state.pending.length > 0 && Object.keys(state.decisions).length === 0) {
+    decideAll(true);
+  }
+}
+export const toggleAutoMode = () => setAutoMode(!auto);
+export function useAutoMode(): boolean {
+  return useSyncExternalStore(
+    (f) => {
+      autoSubscribers.add(f);
+      return () => autoSubscribers.delete(f);
+    },
+    () => auto,
+  );
+}
+export const isAutoKey = (e: { key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean }) =>
+  e.key === 'Tab' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+
+// ------------------------------------------------------------- the store
+
+let state: State = {
+  chatId: null,
+  title: '',
+  chats: [],
+  selection: null,
+  askingSelection: null,
+  messages: [],
+  live: null,
+  run: null,
+  asking: null,
+  pending: [],
+  decisions: {},
+  error: null,
+  returned: null,
+};
+const subscribers = new Set<() => void>();
+function set(next: Partial<State>) {
+  state = { ...state, ...next };
+  subscribers.forEach((f) => f());
+}
+
+function findLast<T>(list: T[], test: (x: T) => boolean): number {
+  for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i;
+  return -1;
+}
+
+function searchResult(v: unknown): { emails?: EmailRow[]; total?: number } {
+  const r = v as { emails?: EmailRow[]; total?: number } | null;
+  return Array.isArray(r?.emails) ? { emails: r!.emails, total: r!.total } : {};
+}
+
+function onProgress(p: ChatProgress) {
+  if (p.run !== state.run || state.live === null) return;
+  const live = [...state.live];
+  const last = live[live.length - 1];
+  if (p.kind === 'text' && p.text) {
+    if (last?.kind === 'text') live[live.length - 1] = { ...last, text: last.text + p.text };
+    else live.push({ kind: 'text', text: p.text });
+  } else if (p.kind === 'tool' && p.tool) {
+    if (isWriteTool(p.tool)) return;
+    // Announced twice: once as it starts, and again with its input.
+    const open = findLast(live, (x) => x.kind === 'lookup' && !x.done && x.tool === p.tool && x.input === undefined);
+    if (p.input !== undefined && open !== -1) live[open] = { ...(live[open] as LookupPart), input: p.input };
+    else live.push({ kind: 'lookup', tool: p.tool, input: p.input, done: false });
+  } else if (p.kind === 'tool_done' && p.tool) {
+    if (isWriteTool(p.tool)) return;
+    const i = live.findIndex((x) => x.kind === 'lookup' && !x.done && x.tool === p.tool);
+    if (i !== -1) live[i] = { ...(live[i] as LookupPart), done: true, error: p.error, ...searchResult(p.result) };
+  } else {
+    return;
+  }
+  set({ live });
+}
+
+let listening = false;
+function startListening() {
+  if (listening || !isDesktop) return;
+  listening = true;
+  void listen<ChatProgress>('chat-progress', (e) => onProgress(e.payload));
+}
+
+async function send(messages: unknown[], fallback: unknown[], asking: string | null, decisions?: Record<string, boolean>) {
+  const run = crypto.randomUUID();
+  set({ run, live: [], asking, error: null, returned: null, pending: [], decisions: {} });
+  let reply;
+  try {
+    reply = await api.chatAsk(run, messages, decisions);
+  } catch (err) {
+    if (state.run !== run) return;
+    const message = errorText(err);
+    set({
+      messages: fallback,
+      live: null,
+      run: null,
+      asking: null,
+      askingSelection: null,
+      selection: asking !== null ? state.askingSelection : state.selection,
+      error: message === 'Stopped.' ? null : message,
+      returned: asking,
+    });
+    return;
+  }
+  if (state.run !== run) return;
+  for (const p of reply.pending) titles.set(p.id, p.title);
+  set({
+    messages: reply.messages,
+    live: null,
+    run: null,
+    asking: null,
+    askingSelection: null,
+    pending: reply.pending,
+    decisions: {},
+  });
+  if (auto && reply.pending.length > 0) {
+    await resume(Object.fromEntries(reply.pending.map((p) => [p.id, true])));
+    return;
+  }
+  await persist();
+}
+
+async function persist() {
+  if (!state.chatId || state.messages.length === 0) return;
+  try {
+    await api.chatSave(state.chatId, state.title, state.messages, state.pending);
+    await refreshChats();
+  } catch (err) {
+    set({ error: `The chat couldn't be saved: ${errorText(err)}` });
+  }
+}
+
+export async function refreshChats() {
+  if (!isDesktop) return;
+  try {
+    set({ chats: await api.chatList() });
+  } catch {
+    /* the list stays as it was */
+  }
+}
+
+export async function openChat(id: string) {
+  if (state.run || id === state.chatId) return;
+  try {
+    const chat = await api.chatLoad(id);
+    if (!chat) return void refreshChats();
+    for (const p of chat.pending) titles.set(p.id, p.title);
+    set({
+      chatId: chat.id,
+      title: chat.title,
+      messages: chat.messages,
+      pending: chat.pending,
+      decisions: {},
+      live: null,
+      asking: null,
+      error: null,
+      returned: null,
+      selection: null,
+    });
+  } catch (err) {
+    set({ error: errorText(err) });
+  }
+}
+
+export async function renameChat(id: string, title: string) {
+  const name = title.replace(/\s+/g, ' ').trim();
+  if (!name) return;
+  if (id === state.chatId) set({ title: name });
+  await api.chatRename(id, name);
+  await refreshChats();
+}
+
+export async function deleteChat(id: string) {
+  await api.chatDelete(id);
+  if (id === state.chatId) newChat();
+  await refreshChats();
+}
+
+/** Puts emails picked in a list in the composer, in a new chat. */
+export function bringEmails(emails: Selection['emails']) {
+  if (emails.length === 0) return;
+  newChat();
+  set({ selection: { emails } });
+}
+
+export function dropSelection() {
+  set({ selection: null });
+}
+
+function selectionText(s: Selection): string {
+  return `${SELECTED}\n${s.emails.map((e) => `- ${e.id} · ${e.from} · ${e.subject}`).join('\n')}`;
+}
+
+export async function ask(question: string) {
+  const selection = state.selection;
+  const q = question.trim() || (selection ? 'What should I do with this?' : '');
+  if (!q || state.run || state.pending.length > 0) return;
+  const before = state.messages;
+  const content = selection ? [{ type: 'text', text: q }, { type: 'text', text: selectionText(selection) }] : q;
+  if (!state.chatId) set({ chatId: crypto.randomUUID(), title: q.replace(/\s+/g, ' ').slice(0, 80) });
+  set({ selection: null, askingSelection: selection });
+  await send([...before, { role: 'user', content }], before, q);
+}
+
+export function decide(id: string, applied: boolean) {
+  if (state.run || !state.pending.some((p) => p.id === id)) return;
+  const decisions = { ...state.decisions, [id]: applied };
+  set({ decisions });
+  if (state.pending.every((p) => p.id in decisions)) void resume(decisions);
+}
+
+export function decideAll(applied: boolean) {
+  if (state.run || state.pending.length === 0) return;
+  void resume(Object.fromEntries(state.pending.map((p) => [p.id, applied])));
+}
+
+async function resume(decisions: Record<string, boolean>) {
+  const pending = state.pending;
+  const messages = state.messages;
+  await send(messages, messages, null, decisions);
+  // A failed resume leaves the changes waiting, so they can be answered again.
+  if (state.error && state.messages === messages && state.pending.length === 0) set({ pending, decisions: {} });
+  if (state.messages === messages) await persist();
+}
+
+export function stop() {
+  if (state.run) void api.chatStop(state.run).catch(() => {});
+}
+
+export function newChat() {
+  if (state.run) stop();
+  set({
+    chatId: null,
+    title: '',
+    selection: null,
+    askingSelection: null,
+    messages: [],
+    live: null,
+    run: null,
+    asking: null,
+    pending: [],
+    decisions: {},
+    error: null,
+    returned: null,
+  });
+}
+
+/** Puts words in the composer, for the user to send or change. */
+export function prefill(text: string) {
+  set({ returned: text });
+}
+
+export function takeReturned(): string | null {
+  const q = state.returned;
+  if (q !== null) set({ returned: null });
+  return q;
+}
+
+export function useChat() {
+  startListening();
+  return useSyncExternalStore(
+    (f) => {
+      subscribers.add(f);
+      return () => subscribers.delete(f);
+    },
+    () => state,
+  );
+}
+
+// ------------------------------------------------------------ reading it
+
+type Block = { type: string; [k: string]: unknown };
+type Message = { role: string; content: string | Block[] };
+type Result = { error?: string; declined?: boolean; value?: unknown };
+
+/** The transcript as exchanges: each question, and the text, lookups and
+ *  changes Claude made answering it. Thinking stays out of sight, and so do
+ *  changes still waiting on an answer. */
+export function turns(messages: unknown[]): Turn[] {
+  const out: Turn[] = [];
+  const results = new Map<string, Result>();
+  for (const m of messages as Message[]) {
+    if (m.role !== 'user' || typeof m.content === 'string') continue;
+    for (const b of m.content) {
+      if (b.type !== 'tool_result') continue;
+      const id = String(b.tool_use_id);
+      const content = typeof b.content === 'string' ? b.content : JSON.stringify(b.content);
+      if (b.is_error) results.set(id, { error: content });
+      else if (content.startsWith('Declined by the user')) results.set(id, { declined: true });
+      else {
+        try {
+          results.set(id, { value: JSON.parse(content) });
+        } catch {
+          results.set(id, {});
+        }
+      }
+    }
+  }
+
+  for (const m of messages as Message[]) {
+    if (m.role === 'user') {
+      const texts =
+        typeof m.content === 'string'
+          ? [m.content]
+          : m.content.filter((b) => b.type === 'text').map((b) => String(b.text));
+      if (texts.length === 0) continue;
+      const marked = texts.find((t) => t.startsWith(SELECTED));
+      const selected = marked
+        ? marked
+            .split('\n')
+            .slice(1)
+            .map((l) => l.replace(/^\s*-\s*/, '').split(' · '))
+            .map(([id, from, ...subject]) => ({ id, from: from ?? '', subject: subject.join(' · ') }))
+        : [];
+      const question = texts.filter((t) => !t.startsWith(SELECTED)).join('\n');
+      out.push({ question, selected, answer: [] });
+      continue;
+    }
+    const turn = out[out.length - 1];
+    if (!turn || typeof m.content === 'string') continue;
+    for (const b of m.content) {
+      if (b.type === 'text' && b.text) {
+        turn.answer.push({ kind: 'text', text: String(b.text) });
+      } else if (b.type === 'tool_use') {
+        const tool = String(b.name);
+        const r = results.get(String(b.id));
+        if (isWriteTool(tool)) {
+          if (!r) continue;
+          turn.answer.push({
+            kind: 'change',
+            tool,
+            title: titles.get(String(b.id)) ?? changeName(tool),
+            status: r.declined ? 'declined' : r.error ? 'failed' : 'applied',
+            error: r.error,
+          });
+        } else {
+          turn.answer.push({
+            kind: 'lookup',
+            tool,
+            input: b.input,
+            done: true,
+            error: r?.error,
+            ...searchResult(r?.value),
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function changeName(tool: string): string {
+  switch (tool) {
+    case 'archive_emails': return 'Archive emails';
+    case 'trash_emails': return 'Move emails to Trash';
+    case 'mark_read': return 'Mark emails read';
+    case 'star_emails': return 'Star emails';
+    case 'move_emails': return 'Move emails';
+    case 'always_treat_sender': return 'Set a rule for a sender';
+    case 'block_sender': return 'Block a sender';
+    case 'send_reply': return 'Send a reply';
+    case 'create_smart_folder': return 'Create a smart folder';
+    case 'file_emails': return 'File emails';
+    default: return tool;
+  }
+}

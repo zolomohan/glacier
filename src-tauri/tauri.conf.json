@@ -12,25 +12,14 @@
   "app": {
     "windows": [
       {
-        "title": "who-dis",
+        "title": "Glacier",
         "width": 1180,
         "height": 780,
-        "minWidth": 860,
+        "minWidth": 900,
         "minHeight": 560,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "theme": "Dark",
-        "acceptFirstMouse": true,
-        "transparent": true,
-        "windowEffects": {
-          "effects": [
-            "underWindowBackground",
-            "mica",
-            "acrylic"
-          ],
-          "state": "followsWindowActiveState",
-          "radius": 12.0
-        }
+        "acceptFirstMouse": true
       }
     ],
     "macOSPrivateApi": true,

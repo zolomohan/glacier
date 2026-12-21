@@ -776,6 +776,7 @@ fn system_prompt(account: &str) -> String {
 Every new email is triaged by Claude into three buckets: important (shown first), everyday (shown under Other, still in the inbox) and promotion (archived, kept under Promotions). find_emails returns each email's bucket and a one-line reason.
 
 How to work:
+- A message may come with a block headed \"Emails the user picked:\": emails they selected in the app, one per line, id first. \"This\" and \"these\" mean those emails.
 - Look things up before answering. Never guess what's in the mailbox. Read an email with read_email when its preview isn't enough.
 - Lead with what needs the user: who wrote, what they want, by when. Group and summarise; don't list every email unless asked. Refer to emails by sender and subject, never by id.
 - When the user asks you to act (archive, reply, clean up, move), call the change tools. Each change is shown to the user as a card they apply or decline, so propose them directly rather than asking for permission in text first. Batch related emails into one call.
