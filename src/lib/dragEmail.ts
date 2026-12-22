@@ -47,8 +47,7 @@ export function dragEmail(e: PointerEvent<HTMLElement>, email: Email) {
   const row = e.currentTarget;
   const { pointerId, clientX, clientY } = e;
 
-  const move = (at: globalThis.PointerEvent) => {
-    if (at.pointerId !== pointerId) return;
+  const follow = (at: globalThis.PointerEvent) => {
     if (!drag) {
       if (Math.hypot(at.clientX - clientX, at.clientY - clientY) < SLOP) return;
       // Captured, so the drag carries on over the open email's own frame.
@@ -58,11 +57,16 @@ export function dragEmail(e: PointerEvent<HTMLElement>, email: Email) {
     const under = document.elementFromPoint(at.clientX, at.clientY);
     set({ email, x: at.clientX, y: at.clientY, over: !!under?.closest('[data-email-drop]') });
   };
+  const move = (at: globalThis.PointerEvent) => {
+    if (at.pointerId !== pointerId) return;
+    // Let go somewhere this window never heard about.
+    if (at.buttons === 0) return end();
+    follow(at);
+  };
   const end = () => {
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', end);
-    window.removeEventListener('blur', end);
     window.removeEventListener('keydown', key, true);
     document.documentElement.classList.remove('is-dragging-email');
     if (row.hasPointerCapture(pointerId)) row.releasePointerCapture(pointerId);
@@ -70,6 +74,8 @@ export function dragEmail(e: PointerEvent<HTMLElement>, email: Email) {
   };
   const up = (at: globalThis.PointerEvent) => {
     if (at.pointerId !== pointerId) return;
+    // Where it was let go is what counts: a quick flick can outrun the moves.
+    follow(at);
     const dropped = drag;
     end();
     if (!dropped) return;
@@ -79,7 +85,7 @@ export function dragEmail(e: PointerEvent<HTMLElement>, email: Email) {
       c.preventDefault();
     };
     window.addEventListener('click', swallow, { capture: true, once: true });
-    window.setTimeout(() => window.removeEventListener('click', swallow, true));
+    window.setTimeout(() => window.removeEventListener('click', swallow, true), 60);
     if (dropped.over) onDrop(email);
   };
   const key = (k: KeyboardEvent) => {
@@ -91,6 +97,5 @@ export function dragEmail(e: PointerEvent<HTMLElement>, email: Email) {
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', end);
-  window.addEventListener('blur', end);
   window.addEventListener('keydown', key, true);
 }
