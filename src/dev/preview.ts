@@ -96,6 +96,8 @@ const ai: AiInfo = {
 };
 let folders = [
   { id: FLIGHTS, name: 'Flights' },
+  { id: 908, name: 'Flights/IndiGo' },
+  { id: 909, name: 'Flights/Air India' },
   { id: RECEIPTS, name: 'Receipts' },
   { id: 901, name: 'Receipts/Rapido' },
   { id: 902, name: 'Receipts/Swiggy' },
