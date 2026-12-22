@@ -190,7 +190,7 @@
       },
       "translucency": {
         "enabled": true,
-        "value": 0.55
+        "value": 0.45
       }
     }
   ],
