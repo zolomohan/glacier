@@ -28,6 +28,7 @@ export function Sidebar({
   folders,
   rules,
   syncing,
+  status,
   onSync,
   theme,
   onToggleTheme,
@@ -46,6 +47,8 @@ export function Sidebar({
   folders: Folder[];
   rules: SmartRule[];
   syncing: boolean;
+  /** How a check for new mail is going, while there is one. */
+  status: ReactNode;
   onSync: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
@@ -129,6 +132,7 @@ export function Sidebar({
         )}
       </div>
 
+      {status && <div className="side-status">{status}</div>}
       <SideCard onOpen={onMakeFolder} />
     </aside>
   );

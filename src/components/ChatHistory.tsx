@@ -6,22 +6,17 @@ import { deleteChat, openChat, refreshChats, renameChat, useChat } from '../lib/
 import { when } from '../lib/api';
 
 /**
- * Every saved chat, newest first: opened from the chat's title and from the
- * foot of the window. A chat can be renamed or deleted where it's listed.
+ * Every saved chat, newest first: opened from the open chat's title.
+ * A chat can be renamed or deleted where it's listed.
  */
 export function ChatHistory({
   open,
   onClose,
   anchor,
-  side,
-  onOpened,
 }: {
   open: boolean;
   onClose: () => void;
   anchor: RefObject<HTMLElement | null>;
-  side?: 'bottom-start' | 'top-end';
-  /** A chat was picked: somewhere has to show it. */
-  onOpened?: () => void;
 }) {
   const chat = useChat();
   const busy = chat.run !== null;
@@ -46,7 +41,7 @@ export function ChatHistory({
 
   return (
     <>
-      <Popover open={open} onClose={onClose} anchor={anchor} side={side} width={320} label="Saved chats">
+      <Popover open={open} onClose={onClose} anchor={anchor} width={320} label="Saved chats">
         {chat.chats.length === 0 ? (
           <p className="menu-empty">No saved chats</p>
         ) : (
@@ -73,7 +68,6 @@ export function ChatHistory({
                       onClick={() => {
                         onClose();
                         void openChat(c.id);
-                        onOpened?.();
                       }}
                     >
                       <span className="menu-label">{c.title}</span>
