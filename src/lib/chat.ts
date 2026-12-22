@@ -343,6 +343,11 @@ export function bringEmails(emails: Selection['emails']) {
   set({ selection: { emails } });
 }
 
+/** Puts emails in the composer of the chat that's open, to ask about them there. */
+export function pickEmails(emails: Selection['emails']) {
+  if (emails.length > 0) set({ selection: { emails } });
+}
+
 export function dropSelection() {
   set({ selection: null });
 }

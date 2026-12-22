@@ -90,6 +90,7 @@ pub fn run() {
             chat::list_smart_rules,
             chat::delete_smart_rule,
             chat::list_folder_emails,
+            chat::chat_email,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

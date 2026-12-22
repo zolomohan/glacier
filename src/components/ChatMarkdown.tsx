@@ -1,4 +1,17 @@
-import { Fragment, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, type ReactNode } from 'react';
+
+/** Opens an email an answer links to (`[words](email:ID)`), beside the chat. */
+export const EmailLinks = createContext<((id: string) => void) | null>(null);
+
+function EmailLink({ id, children }: { id: string; children: ReactNode }) {
+  const open = useContext(EmailLinks);
+  if (!open) return <>{children}</>;
+  return (
+    <button type="button" className="chat-email-link" onClick={() => open(id)} title="Open beside the chat">
+      {children}
+    </button>
+  );
+}
 
 /**
  * Just enough Markdown for an answer about money: paragraphs, lists, small
@@ -149,16 +162,28 @@ function cells(row: string): string[] {
     .map((c) => c.trim());
 }
 
-/** Bold, italics and inline code. */
+/** Bold, italics, inline code, and links to emails. Any other link is
+ *  shown as its words: an answer can quote a stranger's email, and a link
+ *  in it goes nowhere. */
 function inline(text: string): ReactNode[] {
   const out: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*)/g;
+  const pattern = /(\[[^\]]+\]\([^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*)/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const t = m[0];
-    if (t.startsWith('`')) out.push(<code key={m.index}>{t.slice(1, -1)}</code>);
+    const link = t.startsWith('[') ? /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(t) : null;
+    if (link) {
+      const words = inline(link[1]);
+      out.push(
+        link[2].startsWith('email:') ? (
+          <EmailLink key={m.index} id={link[2].slice(6)}>{words}</EmailLink>
+        ) : (
+          <Fragment key={m.index}>{words}</Fragment>
+        ),
+      );
+    } else if (t.startsWith('`')) out.push(<code key={m.index}>{t.slice(1, -1)}</code>);
     else if (t.startsWith('**') || t.startsWith('__')) out.push(<strong key={m.index}>{t.slice(2, -2)}</strong>);
     else out.push(<em key={m.index}>{t.slice(1, -1)}</em>);
     last = m.index + t.length;

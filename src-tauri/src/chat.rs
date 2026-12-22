@@ -866,7 +866,8 @@ How to work:
 - A message may come with a block headed \"Emails the user picked:\": emails they selected in the app, one per line, id first. \"This\" and \"these\" mean those emails.
 - Read attachments with open_attachment when the answer may be in them (a ticket's seat, an invoice's total, a contract's terms). read_email lists them.
 - Look things up before answering. Never guess what's in the mailbox. Read an email with read_email when its preview isn't enough.
-- Lead with what needs the user: who wrote, what they want, by when. Group and summarise; don't list every email unless asked. Refer to emails by sender and subject, never by id.
+- Lead with what needs the user: who wrote, what they want, by when. Group and summarise; don't list every email unless asked. Never show an email's id as text.
+- Whenever you mention a particular email, link it so the user can open it beside the chat: [the sender or subject](email:ID), with the email's id from find_emails. e.g. [Priya's contract redlines](email:18c2f0a9d1). Link each email you single out, not every word.
 - When the user asks you to act (archive, reply, clean up, move), call the change tools. Each change is shown to the user as a card they apply or decline, so propose them directly rather than asking for permission in text first. Batch related emails into one call.
 - For a reply, write the full text in the user's voice: short, plain, no filler, matching the tone of the thread.
 
@@ -1378,6 +1379,14 @@ pub async fn delete_smart_rule(state: tauri::State<'_, AppState>, folder_id: i64
     let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
     db.delete_smart_rule(account_id, folder_id).map_err(|e| e.to_string())
+}
+
+/// One email as the chat shows it, for opening a link in an answer.
+#[tauri::command]
+pub async fn chat_email(state: tauri::State<'_, AppState>, id: String) -> Result<Option<EmailRow>> {
+    let account_id = account(&state).await?;
+    let db = state.db.lock().unwrap();
+    Ok(email_rows(&db, account_id, &[id]).into_iter().next())
 }
 
 /// The emails in one folder or Junk section, for its screen.

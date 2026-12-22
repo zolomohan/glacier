@@ -10,7 +10,7 @@ import { Chat } from './screens/Chat';
 import { Mailbox } from './screens/Mailbox';
 import { Settings } from './screens/Settings';
 import { api, errorText, isDesktop, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
-import { ask, bringEmails, newChat, prefill, restoreLastChat } from './lib/chat';
+import { ask, bringEmails, newChat, pickEmails, prefill, restoreLastChat } from './lib/chat';
 import { spring } from './lib/motion';
 import { toast, toastError } from './lib/toasts';
 
@@ -179,8 +179,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  /** From a mail screen this starts a chat about the email; from beside
+   *  the chat it asks about it in the conversation that's open. */
   const askAbout = (email: ReaderEmail) => {
-    bringEmails([{ id: email.id, from: email.fromName || email.from, subject: email.subject ?? '' }]);
+    const picked = [{ id: email.id, from: email.fromName || email.from, subject: email.subject ?? '' }];
+    if (route === 'chat') return pickEmails(picked);
+    bringEmails(picked);
     setPeek(null);
     setRoute('chat');
   };
@@ -188,6 +192,16 @@ export default function App() {
   const askAttachment = (email: ReaderEmail, filename: string) => {
     askAbout(email);
     prefill(`What's in ${filename}?`);
+  };
+
+  const peekId = async (id: string) => {
+    try {
+      const row = await api.chatEmail(id);
+      if (row) setPeek(fromRow(row));
+      else toastError("That email isn't in Glacier's copy of your mail any more.");
+    } catch (e) {
+      toastError(errorText(e));
+    }
   };
 
   const discard = (email: ReaderEmail) => {
@@ -249,7 +263,9 @@ export default function App() {
         {route === 'chat' ? (
           <div className={`chat-layout ${peek ? 'has-peek' : ''}`}>
             <div className="main-scroll">
-              <Chat ai={ai} onOpenSettings={() => setRoute('settings')} onOpenEmail={(e) => setPeek(fromRow(e))} />
+              <Chat ai={ai} onOpenSettings={() => setRoute('settings')} onOpenEmail={(e) => setPeek(fromRow(e))}
+                onOpenEmailId={(id) => void peekId(id)}
+              />
             </div>
             <AnimatePresence>
               {peek && (

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Icon } from '../components/Icon';
 import { Button, Confirm } from '../components/ui';
 import { Answer, PendingCard } from '../components/ChatParts';
+import { EmailLinks } from '../components/ChatMarkdown';
 import {
   ask, decide, decideAll, deleteChat, dropSelection, isAutoKey, newChat, openChat, refreshChats, renameChat, stop,
   takeReturned, toggleAutoMode, turns, useAutoMode, useChat, type Selection,
@@ -30,10 +31,13 @@ export function Chat({
   ai,
   onOpenSettings,
   onOpenEmail,
+  onOpenEmailId,
 }: {
   ai: AiInfo | null;
   onOpenSettings: () => void;
   onOpenEmail: (email: EmailRow) => void;
+  /** Opens an email linked from an answer, by id. */
+  onOpenEmailId: (id: string) => void;
 }) {
   const chat = useChat();
   const auto = useAutoMode();
@@ -263,6 +267,7 @@ export function Chat({
         </div>
       )}
 
+      <EmailLinks.Provider value={onOpenEmailId}>
       <div className="ask-log">
         {fresh && (
           <motion.div className="chat-hello" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring}>
@@ -343,6 +348,7 @@ export function Chat({
         )}
         <div ref={bottom} />
       </div>
+      </EmailLinks.Provider>
 
       <div className="ask-composer">
         {chat.selection && (

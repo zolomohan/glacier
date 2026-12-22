@@ -213,6 +213,8 @@ export const api = {
 
   chatAsk: (run: string, messages: unknown[], decisions?: Record<string, boolean>) =>
     invoke<ChatReply>('chat_ask', { run, messages, decisions: decisions ?? {} }),
+  /** An email by id, as the chat lists it; null if it isn't in the local copy. */
+  chatEmail: (id: string) => invoke<EmailRow | null>('chat_email', { id }),
   chatStop: (run: string) => invoke<void>('chat_stop', { run }),
   chatList: () => invoke<ChatSummary[]>('chat_list'),
   chatLoad: (id: string) => invoke<SavedChat | null>('chat_load', { id }),
