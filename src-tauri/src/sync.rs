@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use crate::ai::{self, Credential};
 use crate::db::{Db, MessageRecord};
 use crate::gmail::{label, GmailClient, Message, OLD_PROMOTIONS_LABEL, PROMOTIONS_LABEL};
+use crate::icloud::IcloudClient;
+use crate::mail::MailClient;
 use crate::model::{GatekeeperMode, Placement, Reason, SenderStatus};
 use crate::triage::{self, Category, Example, RuleHint, TriageInput};
 use crate::trust;
@@ -28,6 +30,9 @@ const TRIAGE_LIMIT: i64 = 1000;
 const FETCH_CONCURRENCY: usize = 10;
 
 const PAGE_SIZE: u32 = 500;
+
+/// Stands where Gmail's history id would, to say the first import is done.
+const ICLOUD_CURSOR: &str = "icloud";
 
 /// Progress for the UI during a long first sync.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -98,7 +103,7 @@ struct RoutedBatch {
 }
 
 pub struct SyncEngine {
-    gmail: Arc<GmailClient>,
+    mail: Arc<MailClient>,
     db: Arc<Mutex<Db>>,
     account_id: i64,
     /// When set, nothing is written to Gmail. The local classification still
@@ -112,9 +117,9 @@ pub struct SyncEngine {
 }
 
 impl SyncEngine {
-    pub fn new(gmail: Arc<GmailClient>, db: Arc<Mutex<Db>>, account_id: i64) -> SyncEngine {
+    pub fn new(mail: Arc<MailClient>, db: Arc<Mutex<Db>>, account_id: i64) -> SyncEngine {
         SyncEngine {
-            gmail,
+            mail,
             db,
             account_id,
             dry_run: false,
@@ -156,7 +161,7 @@ impl SyncEngine {
 
     /// Full import (§7). Safe to re-run: it re-derives inferred trust and
     /// leaves the user's explicit decisions alone.
-    pub async fn initial_sync(&self, progress: impl Fn(Progress)) -> Result<SyncReport> {
+    pub async fn initial_sync(&self, progress: impl Fn(Progress) + Sync) -> Result<SyncReport> {
         let mut report = SyncReport {
             dry_run: self.dry_run,
             ..Default::default()
@@ -166,20 +171,29 @@ impl SyncEngine {
         // against the labels this mailbox arrived with.
         report.folders = self.import_labels().await?;
 
-        // Take the history cursor *before* reading messages. Anything arriving
-        // during the sync then shows up in the first incremental pass rather
-        // than falling into the gap between the two.
-        let profile = self.gmail.profile().await?;
-        let start_history_id = profile.history_id.clone();
-
-        let refs = self.list_all_messages(&progress).await?;
-        report.messages_seen = refs.len();
-
-        let ids: Vec<String> = refs.into_iter().map(|r| r.id).collect();
-        let total = ids.len();
-        let messages = self
-            .fetch_metadata(&ids, |done| progress(Progress::Fetching { done, total }))
-            .await;
+        let (messages, cursor, pull) = match &*self.mail {
+            MailClient::Gmail(gmail) => {
+                // Take the history cursor *before* reading messages. Anything
+                // arriving during the sync then shows up in the first
+                // incremental pass rather than falling into the gap between
+                // the two.
+                let cursor = gmail.profile().await?.history_id;
+                let refs = self.list_all_messages(gmail, &progress).await?;
+                let ids: Vec<String> = refs.into_iter().map(|r| r.id).collect();
+                let total = ids.len();
+                let messages = self
+                    .fetch_metadata(gmail, &ids, |done| progress(Progress::Fetching { done, total }))
+                    .await;
+                report.messages_seen = total;
+                (messages, cursor, None)
+            }
+            MailClient::Icloud(icloud) => {
+                let mut pull = icloud.pull(|found| progress(Progress::Listing { found })).await?;
+                let messages = std::mem::take(&mut pull.messages);
+                report.messages_seen = messages.len();
+                (messages, ICLOUD_CURSOR.to_string(), Some((icloud, pull)))
+            }
+        };
 
         // Partition once, in memory. Fetching every message's metadata a second
         // time to answer "was this in the inbox?" would double the API cost for
@@ -246,10 +260,13 @@ impl SyncEngine {
             report.binned = classified.binned.len();
             self.apply_bin(&classified.binned).await?;
         }
+        if let Some((icloud, pull)) = &pull {
+            icloud.commit(pull)?;
+        }
 
         {
             let db = self.db.lock().unwrap();
-            db.set_history_id(self.account_id, &start_history_id)?;
+            db.set_history_id(self.account_id, &cursor)?;
             db.conn().execute(
                 "UPDATE accounts SET initial_sync_done = 1 WHERE id = ?1",
                 rusqlite::params![self.account_id],
@@ -282,13 +299,17 @@ impl SyncEngine {
         // One extra request per sync, and it is how a label made on the phone
         // this morning turns up here this afternoon.
         let folders = self.import_labels().await?;
+        let gmail = match &*self.mail {
+            MailClient::Gmail(gmail) => gmail,
+            MailClient::Icloud(icloud) => return self.icloud_catch_up(icloud, folders).await.map(Some),
+        };
 
         let mut new_ids = Vec::new();
         let mut page_token = None;
         let mut latest_history_id = start.clone();
 
         loop {
-            let page = match self.gmail.list_history(&start, page_token.as_deref()).await {
+            let page = match gmail.list_history(&start, page_token.as_deref()).await {
                 Ok(page) => page,
                 Err(e) if is_history_expired(&e) => return Ok(None),
                 Err(e) => return Err(e),
@@ -335,7 +356,7 @@ impl SyncEngine {
         };
 
         if !new_ids.is_empty() {
-            let messages = self.fetch_metadata(&new_ids, |_| {}).await;
+            let messages = self.fetch_metadata(gmail, &new_ids, |_| {}).await;
 
             let mut sent = Vec::new();
             let mut arrivals = Vec::new();
@@ -347,27 +368,7 @@ impl SyncEngine {
                 }
             }
 
-            // A reply the user sent trusts its recipients immediately (§11).
-            report.sent_scanned = sent.len();
-            self.scan_sent(&sent)?;
-
-            arrivals.sort_by_key(|m| m.received_at());
-            report.inbox_classified = arrivals.len();
-            let classified = self.classify(&arrivals, |_| {})?;
-            report.gated = classified.queued;
-            report.blocked = classified.blocked;
-            report.filed = classified.filed;
-
-            if !classified.gated.is_empty() {
-                self.apply_gate(&classified.gated).await?;
-            }
-            if !classified.routed.is_empty() {
-                self.apply_routes(&classified.routed).await?;
-            }
-            if !classified.binned.is_empty() {
-                report.binned = classified.binned.len();
-                self.apply_bin(&classified.binned).await?;
-            }
+            self.receive(sent, arrivals, &mut report).await?;
         }
 
         self.db
@@ -380,17 +381,78 @@ impl SyncEngine {
         Ok(Some(report))
     }
 
+    /// The same for iCloud, which has no feed of changes: each folder is
+    /// compared with what it held last time.
+    async fn icloud_catch_up(&self, icloud: &IcloudClient, folders: usize) -> Result<SyncReport> {
+        let mut pull = icloud.pull(|_| {}).await?;
+        let (mut sent, mut arrivals, mut elsewhere) = (Vec::new(), Vec::new(), Vec::new());
+        for m in std::mem::take(&mut pull.messages) {
+            // Mail that only moved is here already.
+            if self.db.lock().unwrap().has_message(self.account_id, &m.id)? {
+                continue;
+            }
+            if m.has_label(label::SENT) {
+                sent.push(m);
+            } else if m.has_label(label::INBOX) {
+                arrivals.push(m);
+            } else {
+                elsewhere.push(m);
+            }
+        }
+        let mut report = SyncReport {
+            dry_run: self.dry_run,
+            messages_seen: sent.len() + arrivals.len() + elsewhere.len(),
+            history_scanned: elsewhere.len(),
+            folders,
+            ..Default::default()
+        };
+        // Never in the inbox, so there is nothing to gate: iCloud's own rules
+        // or its spam filter put it where it is.
+        self.record_history(&elsewhere)?;
+        self.receive(sent, arrivals, &mut report).await?;
+        icloud.commit(&pull)?;
+        self.triage_into(&mut report).await;
+        Ok(report)
+    }
+
     // ---- steps ----
+
+    /// Takes in new mail: who the user wrote to, then what arrived, then what
+    /// the gate and the folder rules want done about it on the server.
+    async fn receive(&self, sent: Vec<Message>, mut arrivals: Vec<Message>, report: &mut SyncReport) -> Result<()> {
+        // A reply the user sent trusts its recipients immediately (§11).
+        report.sent_scanned = sent.len();
+        self.scan_sent(&sent)?;
+
+        arrivals.sort_by_key(|m| m.received_at());
+        report.inbox_classified = arrivals.len();
+        let classified = self.classify(&arrivals, |_| {})?;
+        report.gated = classified.queued;
+        report.blocked = classified.blocked;
+        report.filed = classified.filed;
+
+        if !classified.gated.is_empty() {
+            self.apply_gate(&classified.gated).await?;
+        }
+        if !classified.routed.is_empty() {
+            self.apply_routes(&classified.routed).await?;
+        }
+        if !classified.binned.is_empty() {
+            report.binned = classified.binned.len();
+            self.apply_bin(&classified.binned).await?;
+        }
+        Ok(())
+    }
 
     async fn list_all_messages(
         &self,
+        gmail: &GmailClient,
         progress: &impl Fn(Progress),
     ) -> Result<Vec<crate::gmail::MessageRef>> {
         let mut all = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
-            let page = self
-                .gmail
+            let page = gmail
                 .list_messages(None, &[], page_token.as_deref(), PAGE_SIZE)
                 .await
                 .context("listing the mailbox")?;
@@ -414,14 +476,14 @@ impl SyncEngine {
     ///
     /// One unreadable message must not abort a 40-minute mailbox import, so
     /// failures are dropped rather than propagated.
-    async fn fetch_metadata(&self, ids: &[String], progress: impl Fn(usize)) -> Vec<Message> {
+    async fn fetch_metadata(&self, gmail: &GmailClient, ids: &[String], progress: impl Fn(usize)) -> Vec<Message> {
         let done = std::sync::atomic::AtomicUsize::new(0);
         stream::iter(ids.iter().cloned())
             .map(|id| {
                 let done = &done;
                 let progress = &progress;
                 async move {
-                    let result = self.gmail.get_message_metadata(&id).await;
+                    let result = gmail.get_message_metadata(&id).await;
                     let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if n % 25 == 0 {
                         progress(n);
@@ -614,7 +676,7 @@ impl SyncEngine {
             return Ok(());
         }
         let label_id = self.gatekeeper_label().await?;
-        self.gmail
+        self.mail
             .batch_modify(ids, &[&label_id], &[label::INBOX])
             .await
             .context("applying the Gatekeeper label in Gmail")
@@ -632,7 +694,7 @@ impl SyncEngine {
     /// folder is a decision, and there is a button for it.
     async fn import_labels(&self) -> Result<usize> {
         let labels = self
-            .gmail
+            .mail
             .labels()
             .await
             .context("reading the labels on this mailbox")?;
@@ -660,7 +722,7 @@ impl SyncEngine {
             return Ok(());
         }
         let label_id = self.gatekeeper_label().await?;
-        self.gmail
+        self.mail
             .batch_trash(ids, true, &[&label_id])
             .await
             .context("moving blocked mail to Trash in Gmail")
@@ -681,7 +743,7 @@ impl SyncEngine {
             if batch.mark_read {
                 remove.push(label::UNREAD);
             }
-            self.gmail
+            self.mail
                 .batch_modify(&batch.ids, &[&batch.gmail_label_id], &remove)
                 .await
                 .context("filing mail into its folder in Gmail")?;
@@ -756,8 +818,8 @@ impl SyncEngine {
         }
         let mut filed = 0;
         for (path, ids) in &by_folder {
-            let (folder_id, label_id) = ensure_folder(&self.gmail, &self.db, self.account_id, path).await?;
-            file_into(&self.gmail, &self.db, self.account_id, ids, folder_id, &label_id, true).await?;
+            let (folder_id, label_id) = ensure_folder(&self.mail, &self.db, self.account_id, path).await?;
+            file_into(&self.mail, &self.db, self.account_id, ids, folder_id, &label_id, true).await?;
             let db = self.db.lock().unwrap();
             for id in ids {
                 db.set_filed(self.account_id, id)?;
@@ -893,8 +955,8 @@ impl SyncEngine {
             // Already out of the inbox as promotions; the folder is their home now.
             promotions.retain(|(id, _)| !move_out.contains(id) && !keep.contains(id));
             if !self.dry_run {
-                file_into(&self.gmail, &self.db, self.account_id, &move_out, rule.folder_id, &rule.gmail_label_id, false).await?;
-                file_into(&self.gmail, &self.db, self.account_id, &keep, rule.folder_id, &rule.gmail_label_id, true).await?;
+                file_into(&self.mail, &self.db, self.account_id, &move_out, rule.folder_id, &rule.gmail_label_id, false).await?;
+                file_into(&self.mail, &self.db, self.account_id, &keep, rule.folder_id, &rule.gmail_label_id, true).await?;
                 // Already has its folder; the filing pass leaves it be.
                 let db = self.db.lock().unwrap();
                 for id in &keep {
@@ -927,7 +989,7 @@ impl SyncEngine {
             by_section.entry(section.as_str()).or_default().push(id.clone());
         }
         for (section, ids) in by_section {
-            junk_into(&self.gmail, &self.db, self.account_id, &ids, section, false).await?;
+            junk_into(&self.mail, &self.db, self.account_id, &ids, section, false).await?;
         }
         Ok(())
     }
@@ -936,7 +998,7 @@ impl SyncEngine {
     /// folder), moved into Junk/Promotions. Returns how many moved.
     async fn move_old_promotions(&self) -> Result<usize> {
         let ids = { self.db.lock().unwrap().unfiled_promotions(self.account_id)? };
-        junk_promotions(&self.gmail, &self.db, self.account_id, &ids, true).await?;
+        junk_promotions(&self.mail, &self.db, self.account_id, &ids, true).await?;
         Ok(ids.len())
     }
 
@@ -944,7 +1006,7 @@ impl SyncEngine {
         if let Some(id) = self.gatekeeper_label_id.lock().unwrap().clone() {
             return Ok(id);
         }
-        let id = self.gmail.ensure_gatekeeper_label().await?;
+        let id = self.mail.ensure_gatekeeper_label().await?;
         *self.gatekeeper_label_id.lock().unwrap() = Some(id.clone());
         Ok(id)
     }
@@ -954,19 +1016,19 @@ impl SyncEngine {
 /// Gmail so the phone shows them there too. `migrate` also takes off the
 /// label promotions had before they moved into Junk.
 pub async fn junk_promotions(
-    gmail: &GmailClient,
+    mail: &MailClient,
     db: &Arc<Mutex<Db>>,
     account_id: i64,
     ids: &[String],
     migrate: bool,
 ) -> Result<()> {
-    junk_into(gmail, db, account_id, ids, PROMOTIONS_LABEL, migrate).await
+    junk_into(mail, db, account_id, ids, PROMOTIONS_LABEL, migrate).await
 }
 
 /// Files junk under one section of Junk (a label like "Junk/Newsletters"),
 /// the same way `junk_promotions` does.
 pub async fn junk_into(
-    gmail: &GmailClient,
+    mail: &MailClient,
     db: &Arc<Mutex<Db>>,
     account_id: i64,
     ids: &[String],
@@ -976,15 +1038,15 @@ pub async fn junk_into(
     if ids.is_empty() {
         return Ok(());
     }
-    let label_id = gmail.ensure_label(section).await?;
+    let label_id = mail.ensure_label(section).await?;
     let folder_id = { db.lock().unwrap().upsert_folder(account_id, section, &label_id)? };
-    let old = if migrate { Some(gmail.ensure_label(OLD_PROMOTIONS_LABEL).await?) } else { None };
+    let old = if migrate { mail.existing_label(OLD_PROMOTIONS_LABEL).await? } else { None };
     let mut remove: Vec<&str> = vec![label::INBOX];
     if let Some(old) = &old {
         remove.push(old);
     }
     for chunk in ids.chunks(500) {
-        gmail
+        mail
             .batch_modify(chunk, &[&label_id], &remove)
             .await
             .context("filing promotions under Junk in Gmail")?;
@@ -1066,10 +1128,10 @@ mod tests {
 /// the folder's label, for mail that also belongs in front of the user.
 /// Finds or makes a folder by path, and every parent it needs, in Gmail and
 /// locally. Returns the folder's (id, label id).
-pub async fn ensure_folder(gmail: &GmailClient, db: &Arc<Mutex<Db>>, account_id: i64, path: &str) -> Result<(i64, String)> {
+pub async fn ensure_folder(mail: &MailClient, db: &Arc<Mutex<Db>>, account_id: i64, path: &str) -> Result<(i64, String)> {
     let mut last = None;
     for name in crate::filing::with_parents(path) {
-        let label_id = gmail.ensure_label(&name).await?;
+        let label_id = mail.ensure_label(&name).await?;
         let db = db.lock().unwrap();
         let id = db.upsert_folder(account_id, &name, &label_id)?;
         db.show_folder(account_id, id)?;
@@ -1079,7 +1141,7 @@ pub async fn ensure_folder(gmail: &GmailClient, db: &Arc<Mutex<Db>>, account_id:
 }
 
 pub async fn file_into(
-    gmail: &GmailClient,
+    mail: &MailClient,
     db: &Arc<Mutex<Db>>,
     account_id: i64,
     ids: &[String],
@@ -1091,7 +1153,7 @@ pub async fn file_into(
         return Ok(());
     }
     let remove: &[&str] = if keep_in_inbox { &[] } else { &[label::INBOX] };
-    gmail
+    mail
         .batch_modify(ids, &[label_id], remove)
         .await
         .context("filing mail into its folder in Gmail")?;

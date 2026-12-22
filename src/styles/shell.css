@@ -29,6 +29,12 @@
 .mail-panel { min-width: 0; container: mail / inline-size; }
 .app.is-bare:not(.is-drawer) .mail-panel { margin-left: 8px; }
 
+/* Said over the mail when an account has stopped receiving any. */
+.sign-in-bar { display: flex; align-items: center; gap: var(--s-4); flex-shrink: 0; padding: 7px 8px 7px 16px; border-bottom: var(--hairline) solid var(--line-soft); background: var(--surface-2); font-size: var(--text-sm); color: var(--ink); }
+.sign-in-bar > svg { flex-shrink: 0; color: var(--red); }
+.is-desktop .is-bare .sign-in-bar { padding-left: 90px; }
+.sign-in-bar p { flex: 1; min-width: 0; margin: 0; }
+
 /* ------------------------------------------------------------ round
    The icon button used everywhere: a circle that only shows itself when
    it's pointed at, held open, or raised. */
@@ -119,6 +125,9 @@
   font-weight: 600;
   letter-spacing: 0;
 }
+.account-mark { position: relative; }
+/* Something is waiting in another account. */
+.account-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border: 1.5px solid var(--bg, var(--panel)); border-radius: 50%; background: var(--red); }
 .account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .side-scroll {

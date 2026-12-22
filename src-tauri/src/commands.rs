@@ -3,14 +3,18 @@
 //! The frontend never sees a token, a client secret, or a Gmail URL. It asks
 //! for mail and issues decisions; all credentials stay on this side (§17).
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
 use crate::auth::{AuthClient, TokenStore};
 use crate::db::{Db, Folder, MessageSummary, RuleEntry, SenderSummary, View};
 use crate::gmail::{label, GmailClient, GATEKEEPER_LABEL};
+use crate::icloud::{IcloudClient, PasswordStore};
+use crate::mail::{is_signed_out, MailClient, Provider};
 use crate::model::{Address, GatekeeperMode, Placement, RuleStatus, SenderStatus};
 use crate::sync::{Progress, SyncEngine, SyncReport};
 
@@ -28,21 +32,57 @@ fn fail<T>(e: anyhow::Error) -> CmdResult<T> {
     Err(format!("{e:#}"))
 }
 
+/// One connected account, open and ready to use.
 pub struct Session {
     pub email: String,
     pub account_id: i64,
-    pub gmail: Arc<GmailClient>,
+    pub mail: Arc<MailClient>,
+    /// The saved sign-in was refused. The mail already here stays readable;
+    /// the UI asks for a new sign-in.
+    signed_out: AtomicBool,
+    /// Held by a sync, so two of the same account take turns.
+    syncing: tokio::sync::Mutex<()>,
+    profile_fetched: AtomicBool,
+}
+
+impl Session {
+    fn new(email: String, account_id: i64, mail: MailClient) -> Arc<Session> {
+        Arc::new(Session {
+            email,
+            account_id,
+            mail: Arc::new(mail),
+            signed_out: AtomicBool::new(false),
+            syncing: tokio::sync::Mutex::new(()),
+            profile_fetched: AtomicBool::new(false),
+        })
+    }
+}
+
+tokio::task_local! {
+    /// The account a longer piece of work began with. `AppState::session`
+    /// answers with this one, so a chat or a reply still running when the user
+    /// switches accounts can't carry on in the other mailbox.
+    static ACTING: Arc<Session>;
+}
+
+/// Runs `work` as `session`'s account, whichever one is on screen.
+pub(crate) async fn acting_as<T>(session: Arc<Session>, work: impl std::future::Future<Output = T>) -> T {
+    ACTING.scope(session, work).await
 }
 
 pub struct AppState {
     pub db: Arc<Mutex<Db>>,
     pub auth: Arc<AuthClient>,
-    pub session: tokio::sync::Mutex<Option<Arc<Session>>>,
-    /// Held while an account is being opened. The screens all ask for the
-    /// session at once on launch; without this each of them reopened the
-    /// account itself, rewriting its Keychain entry and refreshing its token
-    /// in parallel, which is what kept bringing the Keychain prompt back.
-    opening: tokio::sync::Mutex<()>,
+    /// Every account opened since launch. Each is opened once and kept, which
+    /// is also what keeps the Keychain from being asked for it again.
+    open: tokio::sync::Mutex<Sessions>,
+}
+
+#[derive(Default)]
+struct Sessions {
+    by_account: HashMap<i64, Arc<Session>>,
+    /// The account on screen.
+    active: Option<i64>,
 }
 
 impl AppState {
@@ -50,101 +90,101 @@ impl AppState {
         AppState {
             db: Arc::new(Mutex::new(db)),
             auth: Arc::new(auth),
-            session: tokio::sync::Mutex::new(None),
-            opening: tokio::sync::Mutex::new(()),
+            open: Default::default(),
         }
     }
 
+    /// The account on screen, or the one the current work belongs to.
     pub(crate) async fn session(&self) -> Result<Arc<Session>> {
-        if let Some(session) = self.session.lock().await.clone() {
+        if let Ok(session) = ACTING.try_with(Arc::clone) {
             return Ok(session);
         }
-        // One opener at a time. Whoever waited here finds the session the
-        // first one opened, instead of opening the account again.
-        let _opening = self.opening.lock().await;
-        if let Some(session) = self.session.lock().await.clone() {
-            return Ok(session);
-        }
-        self.restore()
-            .await?
-            .ok_or_else(|| anyhow!("No account connected. Connect a Gmail account to continue."))
-    }
-
-    /// Reopens the last account without sending the user back through consent.
-    ///
-    /// Everything needed already survives a restart — the account row is in
-    /// SQLite and the refresh token is in the keychain — so a launch only needs
-    /// to trade the refresh token for an access token. Without this the app
-    /// forgets who you are on every run despite holding valid credentials.
-    ///
-    /// Returns `Ok(None)` when there is nothing to restore or the saved
-    /// credential has expired, which is the normal path back to the connect
-    /// screen rather than an error to show.
-    async fn restore(&self) -> Result<Option<Arc<Session>>> {
-        let account = { self.db.lock().unwrap().active_account()? };
-        let Some((account_id, email)) = account else {
-            return Ok(None);
-        };
-        self.open(account_id, email).await
-    }
-
-    /// Makes one account the live session, trading its keychain refresh token
-    /// for an access token.
-    async fn open(&self, account_id: i64, email: String) -> Result<Option<Arc<Session>>> {
-        self.reseat_keychain(&email);
-
-        let token = match self.auth.refresh(&email).await {
-            Ok(token) => token,
-            Err(e) => {
-                // An expired or revoked refresh token is the seven-day Testing
-                // expiry doing its job, not a fault worth surfacing loudly.
-                tracing::info!("could not open {email}: {e:#}");
-                return Ok(None);
+        let mut open = self.open.lock().await;
+        let id = match open.active {
+            Some(id) => id,
+            None => {
+                let saved = { self.db.lock().unwrap().active_account()? };
+                let (id, _) = saved.ok_or_else(|| anyhow!("No account connected. Add an account to continue."))?;
+                id
             }
         };
-
-        let gmail = Arc::new(GmailClient::new(email.clone(), self.auth.clone())?);
-        gmail.set_access_token(token.clone()).await;
-
-        // Keep the switcher's picture current, off the launch path: the profile
-        // is worth a round trip but not one the user waits behind, and an
-        // account authorized before this app asked for the profile scope will
-        // simply never answer.
-        {
-            let db = self.db.clone();
-            let auth = self.auth.clone();
-            let access_token = token.token.clone();
-            tokio::spawn(async move {
-                let profile = auth.fetch_profile(&access_token).await;
-                if profile.display_name.is_none() && profile.picture_url.is_none() {
-                    return;
-                }
-                let db = db.lock().unwrap();
-                if let Err(e) = db.set_account_profile(
-                    account_id,
-                    profile.display_name.as_deref(),
-                    profile.picture_url.as_deref(),
-                ) {
-                    tracing::warn!("could not save the profile for account {account_id}: {e:#}");
-                }
-            });
-        }
-
-        {
-            let db = self.db.lock().unwrap();
-            db.set_active_account(&email)?;
-        }
-
-        let session = Arc::new(Session {
-            email,
-            account_id,
-            gmail,
-        });
-        *self.session.lock().await = Some(session.clone());
-        Ok(Some(session))
+        let session = self.open_in(&mut open, id)?;
+        open.active = Some(id);
+        Ok(session)
     }
 
-    /// Hands the refresh token back to the keychain under the app's current
+    /// One account by address, or the one on screen when none is named.
+    pub(crate) async fn session_for(&self, email: Option<&str>) -> Result<Arc<Session>> {
+        let Some(email) = email else {
+            return self.session().await;
+        };
+        let id = { self.db.lock().unwrap().account_id_for(email)? };
+        let id = id.ok_or_else(|| anyhow!("{email} isn't connected."))?;
+        let mut open = self.open.lock().await;
+        self.open_in(&mut open, id)
+    }
+
+    /// Opens an account, or finds it already open.
+    ///
+    /// Nothing is asked of the network or the Keychain here: each client reads
+    /// its own saved sign-in, once, when it first needs it. So an account
+    /// whose sign-in has expired, or a launch with no connection, still shows
+    /// the mail that is already on this computer.
+    fn open_in(&self, open: &mut Sessions, account_id: i64) -> Result<Arc<Session>> {
+        if let Some(session) = open.by_account.get(&account_id) {
+            return Ok(session.clone());
+        }
+        let row = { self.db.lock().unwrap().account(account_id)? };
+        let row = row.ok_or_else(|| anyhow!("That account isn't connected any more."))?;
+        let mail = match row.provider {
+            Provider::Gmail => {
+                self.reseat_keychain();
+                MailClient::Gmail(GmailClient::new(row.email.clone(), self.auth.clone())?)
+            }
+            Provider::Icloud => MailClient::Icloud(IcloudClient::saved(&row.email, self.db.clone(), account_id)),
+        };
+        let session = Session::new(row.email, account_id, mail);
+        open.by_account.insert(account_id, session.clone());
+        Ok(session)
+    }
+
+    /// Puts a freshly signed-in account on screen, in place of any older
+    /// session it had.
+    async fn adopt(&self, session: Arc<Session>) -> Result<()> {
+        let mut open = self.open.lock().await;
+        self.db.lock().unwrap().set_active_account(&session.email)?;
+        open.active = Some(session.account_id);
+        open.by_account.insert(session.account_id, session);
+        Ok(())
+    }
+
+    /// Keeps the switcher's picture current, off the sync's path. An account
+    /// authorized before this app asked for the profile scope will simply
+    /// never answer.
+    fn refresh_profile(&self, session: &Arc<Session>) {
+        if !matches!(*session.mail, MailClient::Gmail(_)) || session.profile_fetched.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (db, auth, session) = (self.db.clone(), self.auth.clone(), session.clone());
+        tokio::spawn(async move {
+            let MailClient::Gmail(gmail) = &*session.mail else { return };
+            let Ok(token) = gmail.access_token().await else { return };
+            let profile = auth.fetch_profile(&token).await;
+            if profile.display_name.is_none() && profile.picture_url.is_none() {
+                return;
+            }
+            let db = db.lock().unwrap();
+            if let Err(e) = db.set_account_profile(
+                session.account_id,
+                profile.display_name.as_deref(),
+                profile.picture_url.as_deref(),
+            ) {
+                tracing::warn!("could not save the profile for account {}: {e:#}", session.account_id);
+            }
+        });
+    }
+
+    /// Hands the refresh tokens back to the keychain under the app's current
     /// signature, once, so the password prompt stops coming back.
     ///
     /// A keychain entry remembers which app may read it as of the moment it was
@@ -156,21 +196,53 @@ impl AppState {
     ///
     /// Best effort in both directions: a failure here is a prompt, not a broken
     /// launch, so it neither stops the login nor records the generation — the
-    /// next launch tries again.
-    fn reseat_keychain(&self, email: &str) {
-        let done = { self.db.lock().unwrap().keychain_generation() };
+    /// next launch tries again. iCloud passwords came later than the change of
+    /// signature and don't need it.
+    fn reseat_keychain(&self) {
+        let (done, accounts) = {
+            let db = self.db.lock().unwrap();
+            (db.keychain_generation(), db.list_accounts().unwrap_or_default())
+        };
         if matches!(done, Ok(Some(ref g)) if g == KEYCHAIN_GENERATION) {
             return;
         }
-        match TokenStore::reseat(email) {
-            Ok(_) => {
-                let db = self.db.lock().unwrap();
-                if let Err(e) = db.set_keychain_generation(KEYCHAIN_GENERATION) {
-                    tracing::warn!("could not record the keychain generation: {e:#}");
-                }
+        for account in accounts.iter().filter(|a| a.provider == Provider::Gmail) {
+            if let Err(e) = TokenStore::reseat(&account.email) {
+                tracing::warn!("could not re-seat the keychain entry for {}: {e:#}", account.email);
+                return;
             }
-            Err(e) => tracing::warn!("could not re-seat the keychain entry for {email}: {e:#}"),
         }
+        if let Err(e) = self.db.lock().unwrap().set_keychain_generation(KEYCHAIN_GENERATION) {
+            tracing::warn!("could not record the keychain generation: {e:#}");
+        }
+    }
+
+    async fn account_info(&self, account_id: i64) -> Result<Option<AccountInfo>> {
+        Ok(self.accounts().await?.into_iter().find(|(id, _)| *id == account_id).map(|(_, a)| a))
+    }
+
+    async fn accounts(&self) -> Result<Vec<(i64, AccountInfo)>> {
+        let open = self.open.lock().await;
+        let db = self.db.lock().unwrap();
+        db.list_accounts()?
+            .into_iter()
+            .map(|row| {
+                let info = AccountInfo {
+                    is_active: open.active == Some(row.id),
+                    needs_sign_in: open
+                        .by_account
+                        .get(&row.id)
+                        .is_some_and(|s| s.signed_out.load(Ordering::Relaxed)),
+                    unread: db.unread_count(row.id, View::Important)?,
+                    email: row.email,
+                    display_name: row.display_name,
+                    picture_url: row.picture_url,
+                    initial_sync_done: row.initial_sync_done,
+                    provider: row.provider,
+                };
+                Ok((row.id, info))
+            })
+            .collect()
     }
 }
 
@@ -181,18 +253,12 @@ pub struct AccountInfo {
     pub picture_url: Option<String>,
     pub initial_sync_done: bool,
     pub is_active: bool,
-}
-
-impl AccountInfo {
-    fn from_row(row: crate::db::AccountRow, is_active: bool) -> AccountInfo {
-        AccountInfo {
-            email: row.email,
-            display_name: row.display_name,
-            picture_url: row.picture_url,
-            initial_sync_done: row.initial_sync_done,
-            is_active,
-        }
-    }
+    pub provider: Provider,
+    /// Unread mail that matters, for the switcher.
+    pub unread: i64,
+    /// The saved sign-in was refused, so nothing new arrives until the user
+    /// signs in again.
+    pub needs_sign_in: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -210,6 +276,20 @@ pub struct Counts {
 }
 
 // ---- account ----
+
+/// The account's row, made on first connect. Refuses an address that is
+/// already here through the other provider, whose mail it would mix with.
+fn account_row(db: &Db, address: &Address, provider: Provider) -> Result<i64> {
+    if let Some(id) = db.account_id_for(&address.email)? {
+        if db.account(id)?.is_some_and(|row| row.provider != provider) {
+            bail!("{} is already connected as another kind of account. Disconnect it first.", address.email);
+        }
+        return Ok(id);
+    }
+    let id = db.upsert_account(address)?;
+    db.set_provider(id, provider)?;
+    Ok(id)
+}
 
 #[tauri::command]
 pub async fn connect_account(
@@ -231,14 +311,12 @@ pub async fn connect_account(
         Err(e) => return fail(e),
     };
 
-    let address = match Address::parse(&connected.email) {
-        Some(a) => a,
-        None => return Err("Google returned an address we couldn't parse".into()),
+    let Some(address) = Address::parse(&connected.email) else {
+        return Err("Google returned an address we couldn't parse".into());
     };
-
     let account_id = {
         let db = state.db.lock().unwrap();
-        let id = match db.upsert_account(&address) {
+        let id = match account_row(&db, &address, Provider::Gmail) {
             Ok(id) => id,
             Err(e) => return fail(e),
         };
@@ -254,85 +332,77 @@ pub async fn connect_account(
     };
 
     let gmail = match GmailClient::new(connected.email.clone(), auth) {
-        Ok(g) => Arc::new(g),
+        Ok(g) => g,
         Err(e) => return fail(e),
     };
     gmail.set_access_token(connected.access_token).await;
+    finish_connect(&state, Session::new(connected.email, account_id, MailClient::Gmail(gmail))).await
+}
 
-    *state.session.lock().await = Some(Arc::new(Session {
-        email: connected.email.clone(),
-        account_id,
-        gmail,
-    }));
-
-    {
-        let db = state.db.lock().unwrap();
-        db.set_active_account(&connected.email).ok();
+/// Connects an iCloud account with an app-specific password, which goes to the
+/// keychain and nowhere else.
+#[tauri::command]
+pub async fn connect_icloud(
+    state: tauri::State<'_, AppState>,
+    email: String,
+    password: String,
+) -> CmdResult<AccountInfo> {
+    let (email, password) = match crate::icloud::clean_sign_in(&email, &password) {
+        Ok(x) => x,
+        Err(e) => return fail(e),
+    };
+    let Some(address) = Address::parse(&email) else {
+        return Err(format!("{email} isn't an email address."));
+    };
+    if let Err(e) = IcloudClient::check(&crate::icloud::Server::icloud(), &email, &password).await {
+        return fail(e);
     }
+    let account_id = {
+        let db = state.db.lock().unwrap();
+        match account_row(&db, &address, Provider::Icloud) {
+            Ok(id) => id,
+            Err(e) => return fail(e),
+        }
+    };
+    if let Err(e) = PasswordStore::save(&email, &password) {
+        return fail(e);
+    }
+    let client = IcloudClient::new(&email, &password, state.db.clone(), account_id);
+    finish_connect(&state, Session::new(email, account_id, MailClient::Icloud(client))).await
+}
 
-    Ok(AccountInfo {
-        email: connected.email,
-        display_name: connected.profile.display_name,
-        picture_url: connected.profile.picture_url,
-        initial_sync_done: false,
-        is_active: true,
-    })
+async fn finish_connect(state: &AppState, session: Arc<Session>) -> CmdResult<AccountInfo> {
+    let id = session.account_id;
+    if let Err(e) = state.adopt(session).await {
+        return fail(e);
+    }
+    match state.account_info(id).await {
+        Ok(Some(info)) => Ok(info),
+        Ok(None) => Err("The account was connected but couldn't be read back.".into()),
+        Err(e) => fail(e),
+    }
 }
 
 /// Every connected account, for the switcher.
 #[tauri::command]
 pub async fn list_accounts(state: tauri::State<'_, AppState>) -> CmdResult<Vec<AccountInfo>> {
-    let active = state.session.lock().await.as_ref().map(|s| s.email.clone());
-    let db = state.db.lock().unwrap();
-    match db.list_accounts() {
-        Ok(rows) => Ok(rows
-            .into_iter()
-            .map(|r| {
-                let is_active = Some(&r.email) == active.as_ref();
-                AccountInfo::from_row(r, is_active)
-            })
-            .collect()),
+    match state.accounts().await {
+        Ok(all) => Ok(all.into_iter().map(|(_, a)| a).collect()),
         Err(e) => fail(e),
     }
 }
 
-/// Makes another connected account the live one.
+/// Puts another connected account on screen.
 #[tauri::command]
 pub async fn switch_account(
     state: tauri::State<'_, AppState>,
     email: String,
 ) -> CmdResult<AccountInfo> {
-    let account_id = {
-        let db = state.db.lock().unwrap();
-        match db.account_id_for(&email) {
-            Ok(Some(id)) => id,
-            Ok(None) => return Err(format!("{email} isn't connected.")),
-            Err(e) => return fail(e),
-        }
+    let session = match state.session_for(Some(&email)).await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
     };
-
-    // Holds off a launch-time restore while the switch runs, so the two
-    // can't open different accounts over each other.
-    let _opening = state.opening.lock().await;
-    // Drop the old session first: leaving it in place while the new one is
-    // opened would let a slow request finish against the previous mailbox and
-    // write its results under the new account.
-    *state.session.lock().await = None;
-
-    match state.open(account_id, email.clone()).await {
-        Ok(Some(_)) => {
-            let row = { state.db.lock().unwrap().account(account_id) };
-            match row {
-                Ok(Some(row)) => Ok(AccountInfo::from_row(row, true)),
-                Ok(None) => Err(format!("{email} isn't connected.")),
-                Err(e) => fail(e),
-            }
-        }
-        Ok(None) => Err(format!(
-            "Your saved sign-in for {email} has expired. Connect it again."
-        )),
-        Err(e) => fail(e),
-    }
+    finish_connect(&state, session).await
 }
 
 /// Disconnects an account — the active one unless another is named.
@@ -343,39 +413,40 @@ pub async fn disconnect_account(
 ) -> CmdResult<()> {
     let target = match email {
         Some(e) => e,
-        None => match state.session.lock().await.as_ref() {
-            Some(s) => s.email.clone(),
-            None => return Ok(()),
+        None => match state.session().await {
+            Ok(s) => s.email.clone(),
+            Err(_) => return Ok(()),
         },
     };
+    let row = {
+        let db = state.db.lock().unwrap();
+        match db.list_accounts() {
+            Ok(rows) => rows.into_iter().find(|r| r.email == target),
+            Err(e) => return fail(e),
+        }
+    };
+    let Some(row) = row else { return Ok(()) };
 
-    if let Err(e) = state.auth.disconnect(&target).await {
+    let forgotten = match row.provider {
+        Provider::Gmail => state.auth.disconnect(&target).await,
+        Provider::Icloud => PasswordStore::delete(&target),
+    };
+    if let Err(e) = forgotten {
         return fail(e);
     }
 
     // Drop the local mirror too. "Disconnect" must not leave a copy of the
     // user's mail metadata behind (§16). Other accounts are untouched: every
     // cached row is scoped by account_id.
-    {
-        let db = state.db.lock().unwrap();
-        if let Ok(Some(id)) = db.account_id_for(&target) {
-            if let Err(e) = db.delete_account(id) {
-                return fail(e);
-            }
-        }
+    let mut open = state.open.lock().await;
+    if let Err(e) = state.db.lock().unwrap().delete_account(row.id) {
+        return fail(e);
     }
-
-    let was_active = state
-        .session
-        .lock()
-        .await
-        .as_ref()
-        .is_some_and(|s| s.email == target);
-    if was_active {
-        *state.session.lock().await = None;
-        // Fall through to whatever account is left, so removing one of two
-        // doesn't drop the user back to the connect screen.
-        let _ = state.restore().await;
+    open.by_account.remove(&row.id);
+    if open.active == Some(row.id) {
+        // The next question about the mailbox picks up whichever account is
+        // left, so removing one of two doesn't end at the connect screen.
+        open.active = None;
     }
     Ok(())
 }
@@ -388,12 +459,7 @@ pub async fn current_account(state: tauri::State<'_, AppState>) -> CmdResult<Opt
         Ok(s) => s,
         Err(_) => return Ok(None),
     };
-    let db = state.db.lock().unwrap();
-    match db.account(session.account_id) {
-        Ok(Some(row)) => Ok(Some(AccountInfo::from_row(row, true))),
-        Ok(None) => Ok(None),
-        Err(e) => fail(e),
-    }
+    state.account_info(session.account_id).await.or_else(fail)
 }
 
 // ---- sync ----
@@ -411,45 +477,53 @@ struct ProgressEvent {
     progress: Progress,
 }
 
+/// Syncs one account: the one named, or the one on screen.
 #[tauri::command]
 pub async fn sync_now(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    email: Option<String>,
 ) -> CmdResult<SyncReport> {
-    let session = match state.session().await {
+    let session = match state.session_for(email.as_deref()).await {
         Ok(s) => s,
         Err(e) => return fail(e),
     };
+    let _syncing = session.syncing.lock().await;
     // Cloned up front: from here on this sync belongs to *this* account, no
     // matter what the user switches to while it runs.
     // Claude is optional: without a credential the sync runs as it always
     // did, gatekeeper and all.
     let claude = crate::ai::credential_async().await.ok();
-    let engine = SyncEngine::new(session.gmail.clone(), state.db.clone(), session.account_id)
+    let engine = SyncEngine::new(session.mail.clone(), state.db.clone(), session.account_id)
         .with_claude(claude);
-    let account = session.email.clone();
 
     // Incremental first. It returns None when Gmail's history window has
     // rolled past our cursor, which is the signal to re-import in full.
-    match engine.incremental_sync().await {
-        Ok(Some(report)) => Ok(report),
+    let result = match engine.incremental_sync().await {
         Ok(None) => {
             let emit = |progress: Progress| {
                 let _ = app.emit(
                     "sync-progress",
                     ProgressEvent {
-                        account: account.clone(),
+                        account: session.email.clone(),
                         progress,
                     },
                 );
             };
-            match engine.initial_sync(emit).await {
-                Ok(report) => Ok(report),
-                Err(e) => fail(e),
-            }
+            engine.initial_sync(emit).await
         }
-        Err(e) => fail(e),
+        Ok(Some(report)) => Ok(report),
+        Err(e) => Err(e),
+    };
+    match &result {
+        Ok(_) => {
+            session.signed_out.store(false, Ordering::Relaxed);
+            state.refresh_profile(&session);
+        }
+        Err(e) if is_signed_out(e) => session.signed_out.store(true, Ordering::Relaxed),
+        Err(_) => {}
     }
+    result.or_else(fail)
 }
 
 // ---- reading ----
@@ -699,7 +773,7 @@ pub async fn get_message_body(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    let message = match session.gmail.get_message_full(&message_id).await {
+    let message = match session.mail.get_message_full(&message_id).await {
         Ok(m) => m,
         Err(e) => return fail(e),
     };
@@ -732,7 +806,7 @@ pub async fn open_attachment(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    let (info, bytes) = match session.gmail.attachment(&message_id, &part).await {
+    let (info, bytes) = match session.mail.attachment(&message_id, &part).await {
         Ok(x) => x,
         Err(e) => return fail(e),
     };
@@ -950,7 +1024,7 @@ pub async fn create_folder(
         ));
     }
 
-    let label_id = match session.gmail.ensure_label(&name).await {
+    let label_id = match session.mail.ensure_label(&name).await {
         Ok(id) => id,
         Err(e) => return fail(e),
     };
@@ -1049,7 +1123,7 @@ pub async fn undo_decision(
         rows.iter().map(|(id, _)| id.clone()).collect()
     };
 
-    let gatekeeper_label = match session.gmail.ensure_gatekeeper_label().await {
+    let gatekeeper_label = match session.mail.ensure_gatekeeper_label().await {
         Ok(id) => id,
         Err(e) => return fail(e),
     };
@@ -1070,7 +1144,7 @@ pub async fn undo_decision(
     // purged in 30 days while the app reported it restored.
     if was_binned {
         let all: Vec<String> = moved.iter().map(|(id, _)| id.clone()).collect();
-        if let Err(e) = session.gmail.batch_trash(&all, false, &[]).await {
+        if let Err(e) = session.mail.batch_trash(&all, false, &[]).await {
             return fail(e);
         }
     }
@@ -1079,7 +1153,7 @@ pub async fn undo_decision(
         let mut remove: Vec<&str> = vec![&gatekeeper_label];
         remove.extend(filed_under.iter().map(String::as_str));
         let result = session
-            .gmail
+            .mail
             .batch_modify(&ids(&to_inbox), &[label::INBOX], &remove)
             .await;
         if let Err(e) = result {
@@ -1090,7 +1164,7 @@ pub async fn undo_decision(
         let mut remove: Vec<&str> = vec![label::INBOX];
         remove.extend(filed_under.iter().map(String::as_str));
         let result = session
-            .gmail
+            .mail
             .batch_modify(&ids(&to_queue), &[&gatekeeper_label], &remove)
             .await;
         if let Err(e) = result {
@@ -1248,7 +1322,7 @@ async fn decide(
     }
 
     let allowing = matches!(decision, Decision::AllowSender | Decision::AllowDomain);
-    let gatekeeper_label = match session.gmail.ensure_gatekeeper_label().await {
+    let gatekeeper_label = match session.mail.ensure_gatekeeper_label().await {
         Ok(id) => id,
         Err(e) => return fail(e),
     };
@@ -1295,7 +1369,7 @@ async fn decide(
     // leave the mail exactly where the block put it.
     let unbinning = allowing && previously_binned;
     if unbinning {
-        if let Err(e) = session.gmail.batch_trash(&affected, false, &[]).await {
+        if let Err(e) = session.mail.batch_trash(&affected, false, &[]).await {
             return fail(e);
         }
     }
@@ -1305,9 +1379,9 @@ async fn decide(
         // Goes through `batch_trash` for its fallback: if Gmail won't take
         // TRASH as an ordinary label, a block that quietly deleted nothing
         // would be the worst possible outcome.
-        session.gmail.batch_trash(&affected, true, &remove).await
+        session.mail.batch_trash(&affected, true, &remove).await
     } else {
-        session.gmail.batch_modify(&affected, &add, &remove).await
+        session.mail.batch_modify(&affected, &add, &remove).await
     };
     if let Err(e) = written {
         return fail(e);
@@ -1415,7 +1489,7 @@ pub async fn trash_message(state: tauri::State<'_, AppState>, message_id: String
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    if let Err(e) = session.gmail.trash(&message_id).await {
+    if let Err(e) = session.mail.trash(&message_id).await {
         return fail(e);
     }
     let db = state.db.lock().unwrap();
@@ -1464,7 +1538,7 @@ async fn modify(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    if let Err(e) = session.gmail.modify_message(message_id, add, remove).await {
+    if let Err(e) = session.mail.modify_message(message_id, add, remove).await {
         return fail(e);
     }
     let db = state.db.lock().unwrap();
@@ -1496,7 +1570,7 @@ pub async fn reply(
 
     // Re-fetch rather than trusting the cache: we need Message-ID and
     // References, which the metadata sync doesn't keep.
-    let original = match session.gmail.get_message_full(&message_id).await {
+    let original = match session.mail.get_message_full(&message_id).await {
         Ok(m) => m,
         Err(e) => return fail(e),
     };
@@ -1504,7 +1578,9 @@ pub async fn reply(
         return Err("That message has no reply address.".into());
     };
 
-    let subject = original.subject().unwrap_or("");
+    // One line, whatever the sender put in it: a line break here would let
+    // their subject add headers to the reply.
+    let subject = original.subject().unwrap_or("").replace(|c: char| c.is_control(), " ");
     let subject = if subject.to_lowercase().starts_with("re:") {
         subject.to_string()
     } else {
@@ -1537,7 +1613,7 @@ pub async fn reply(
     };
 
     if let Err(e) = session
-        .gmail
+        .mail
         .send_message(&encoded, Some(&original.thread_id))
         .await
     {
@@ -1568,7 +1644,7 @@ pub async fn reply(
             _ => Destination::inbox(),
         }
     };
-    let _ = decide(state, Decision::AllowSender, &to.email, false, destination).await;
+    let _ = acting_as(session, decide(state, Decision::AllowSender, &to.email, false, destination)).await;
     Ok(())
 }
 
@@ -1590,23 +1666,10 @@ pub async fn clean_spam(
         Err(e) => return fail(e),
     };
 
-    let mut ids = Vec::new();
-    let mut page_token = None;
-    loop {
-        let page = match session
-            .gmail
-            .list_messages(None, &[label::SPAM], page_token.as_deref(), 500)
-            .await
-        {
-            Ok(p) => p,
-            Err(e) => return fail(e),
-        };
-        ids.extend(page.messages.into_iter().map(|m| m.id));
-        match page.next_page_token {
-            Some(t) => page_token = Some(t),
-            None => break,
-        }
-    }
+    let ids = match session.mail.spam_ids().await {
+        Ok(ids) => ids,
+        Err(e) => return fail(e),
+    };
 
     if ids.len() as i64 != confirmed_count {
         return Err(format!(
@@ -1616,7 +1679,7 @@ pub async fn clean_spam(
         ));
     }
 
-    match session.gmail.batch_delete(&ids).await {
+    match session.mail.batch_delete(&ids).await {
         Ok(()) => {
             let db = state.db.lock().unwrap();
             for id in &ids {
@@ -1778,7 +1841,7 @@ pub async fn triage_recent(
         Err(e) => return fail(e),
     };
     let cred = crate::ai::credential_async().await?;
-    let engine = SyncEngine::new(session.gmail.clone(), state.db.clone(), session.account_id)
+    let engine = SyncEngine::new(session.mail.clone(), state.db.clone(), session.account_id)
         .with_claude(Some(cred));
     let since = crate::db::now_ms() - days.clamp(1, 365) * 24 * 60 * 60 * 1000;
     match engine.triage(since, 5000).await {
@@ -1823,7 +1886,7 @@ pub async fn set_category(
     if is_promotion && !was_promotion {
         // Into Junk/Promotions, the same as triage files it.
         let ids = [message_id.clone()];
-        if let Err(e) = crate::sync::junk_promotions(&session.gmail, &state.db, session.account_id, &ids, false).await {
+        if let Err(e) = crate::sync::junk_promotions(&session.mail, &state.db, session.account_id, &ids, false).await {
             return fail(e);
         }
     } else if was_promotion && !is_promotion {
@@ -1831,8 +1894,8 @@ pub async fn set_category(
         // section of Junk it was filed in.
         let mut remove = Vec::new();
         for name in [crate::gmail::PROMOTIONS_LABEL, crate::gmail::OLD_PROMOTIONS_LABEL] {
-            match session.gmail.ensure_label(name).await {
-                Ok(id) => remove.push(id),
+            match session.mail.existing_label(name).await {
+                Ok(id) => remove.extend(id),
                 Err(e) => return fail(e),
             }
         }
@@ -1843,7 +1906,7 @@ pub async fn set_category(
             }
         }
         let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
-        if let Err(e) = session.gmail.modify_message(&message_id, &[label::INBOX], &remove).await {
+        if let Err(e) = session.mail.modify_message(&message_id, &[label::INBOX], &remove).await {
             return fail(e);
         }
         let db = state.db.lock().unwrap();
@@ -1903,5 +1966,64 @@ pub async fn set_sender_category(
     match db.set_sender_override(session.account_id, &address.canonical, category.as_deref()) {
         Ok(()) => Ok(()),
         Err(e) => fail(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> AppState {
+        let db = Db::open_in_memory().unwrap();
+        for (email, provider) in [("me@gmail.com", Provider::Gmail), ("me@icloud.com", Provider::Icloud)] {
+            account_row(&db, &Address::parse(email).unwrap(), provider).unwrap();
+        }
+        db.set_active_account("me@gmail.com").unwrap();
+        // Nothing here signs in, and the real keychain is left alone.
+        db.set_keychain_generation(KEYCHAIN_GENERATION).unwrap();
+        AppState::new(db, AuthClient::with_config("id", "secret").unwrap())
+    }
+
+    #[tokio::test]
+    async fn accounts_open_once_and_switch() {
+        let state = state();
+        let gmail = state.session().await.unwrap();
+        assert_eq!((gmail.email.as_str(), gmail.mail.provider()), ("me@gmail.com", Provider::Gmail));
+
+        // Another account can be worked on without putting it on screen.
+        let icloud = state.session_for(Some("me@icloud.com")).await.unwrap();
+        assert_eq!(icloud.mail.provider(), Provider::Icloud);
+        assert_eq!(state.session().await.unwrap().email, "me@gmail.com");
+
+        let info = finish_connect(&state, icloud.clone()).await.unwrap();
+        assert!(info.is_active && !info.needs_sign_in);
+        assert!(Arc::ptr_eq(&state.session().await.unwrap(), &icloud), "the same one, not opened again");
+        assert!(state.session_for(Some("nobody@example.com")).await.is_err());
+
+        icloud.signed_out.store(true, Ordering::Relaxed);
+        let flags: Vec<bool> = state.accounts().await.unwrap().iter().map(|(_, a)| a.needs_sign_in).collect();
+        assert_eq!(flags.iter().filter(|f| **f).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn work_stays_with_the_account_it_began_in() {
+        let state = state();
+        let gmail = state.session().await.unwrap();
+        acting_as(gmail, async {
+            let icloud = state.session_for(Some("me@icloud.com")).await.unwrap();
+            state.adopt(icloud).await.unwrap();
+            assert_eq!(state.session().await.unwrap().email, "me@gmail.com");
+        })
+        .await;
+        assert_eq!(state.session().await.unwrap().email, "me@icloud.com");
+    }
+
+    #[test]
+    fn an_address_belongs_to_one_provider() {
+        let db = Db::open_in_memory().unwrap();
+        let me = Address::parse("me@icloud.com").unwrap();
+        let id = account_row(&db, &me, Provider::Icloud).unwrap();
+        assert_eq!(account_row(&db, &me, Provider::Icloud).unwrap(), id);
+        assert!(account_row(&db, &me, Provider::Gmail).is_err());
     }
 }

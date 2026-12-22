@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use who_dis_lib::auth::AuthClient;
 use who_dis_lib::db::Db;
 use who_dis_lib::gmail::GmailClient;
+use who_dis_lib::mail::MailClient;
 use who_dis_lib::model::{Address, Placement};
 use who_dis_lib::sync::{Progress, SyncEngine};
 
@@ -30,8 +31,9 @@ async fn main() -> Result<()> {
     let auth = Arc::new(AuthClient::new()?);
     let token = auth.refresh(email).await?;
 
-    let gmail = Arc::new(GmailClient::new(email.clone(), auth)?);
+    let gmail = GmailClient::new(email.clone(), auth)?;
     gmail.set_access_token(token).await;
+    let mail = Arc::new(MailClient::Gmail(gmail));
 
     // Namespaced per account, so a dry run on one mailbox can't be read as
     // another's — and so the file is obvious to find and delete afterwards.
@@ -60,7 +62,7 @@ async fn main() -> Result<()> {
         .and_then(|i| args.get(i + 1))
         .and_then(|v| v.parse::<usize>().ok());
 
-    let engine = SyncEngine::new(gmail.clone(), db.clone(), account_id)
+    let engine = SyncEngine::new(mail, db.clone(), account_id)
         .dry_run(!apply)
         .max_messages(max);
     if let Some(max) = max {

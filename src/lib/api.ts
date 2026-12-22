@@ -17,12 +17,20 @@ export const CATEGORY_LABEL: Record<Category, string> = {
 /** The mail screens. A folder or Junk section is one of the user's labels. */
 export type View = 'important' | 'archive' | 'sent' | 'starred' | 'trash' | { folder: number };
 
+export type Provider = 'gmail' | 'icloud';
+export const PROVIDER_NAME: Record<Provider, string> = { gmail: 'Gmail', icloud: 'iCloud' };
+
 export interface AccountInfo {
   email: string;
   display_name: string | null;
   picture_url: string | null;
   initial_sync_done: boolean;
   is_active: boolean;
+  provider: Provider;
+  /** Unread mail that matters, for the switcher. */
+  unread: number;
+  /** Nothing new arrives until the user signs in again. */
+  needs_sign_in: boolean;
 }
 
 export interface Counts {
@@ -176,11 +184,12 @@ export interface SavedChat {
 
 export const api = {
   connectAccount: () => invoke<AccountInfo>('connect_account'),
+  connectIcloud: (email: string, password: string) => invoke<AccountInfo>('connect_icloud', { email, password }),
   listAccounts: () => invoke<AccountInfo[]>('list_accounts'),
   switchAccount: (email: string) => invoke<AccountInfo>('switch_account', { email }),
   disconnectAccount: (email?: string) => invoke<void>('disconnect_account', { email: email ?? null }),
   currentAccount: () => invoke<AccountInfo | null>('current_account'),
-  syncNow: () => invoke<SyncReport>('sync_now'),
+  syncNow: (email: string) => invoke<SyncReport>('sync_now', { email }),
 
   listMessages: (view: View, opts: { query?: string; limit?: number; offset?: number } = {}) =>
     invoke<MessageSummary[]>('list_messages', {
@@ -212,15 +221,15 @@ export const api = {
   setCategory: (messageId: string, category: Category) =>
     invoke<Correction>('set_category', { messageId, category }),
 
-  chatAsk: (run: string, messages: unknown[], decisions?: Record<string, boolean>) =>
-    invoke<ChatReply>('chat_ask', { run, messages, decisions: decisions ?? {} }),
+  chatAsk: (account: string, run: string, messages: unknown[], decisions?: Record<string, boolean>) =>
+    invoke<ChatReply>('chat_ask', { account, run, messages, decisions: decisions ?? {} }),
   /** An email by id, as the chat lists it; null if it isn't in the local copy. */
   chatEmail: (id: string) => invoke<EmailRow | null>('chat_email', { id }),
   chatStop: (run: string) => invoke<void>('chat_stop', { run }),
   chatList: () => invoke<ChatSummary[]>('chat_list'),
   chatLoad: (id: string) => invoke<SavedChat | null>('chat_load', { id }),
-  chatSave: (id: string, title: string, messages: unknown[], pending: PendingChange[]) =>
-    invoke<void>('chat_save', { id, title, messages, pending }),
+  chatSave: (account: string, id: string, title: string, messages: unknown[], pending: PendingChange[]) =>
+    invoke<void>('chat_save', { account, id, title, messages, pending }),
   chatDelete: (id: string) => invoke<void>('chat_delete', { id }),
   chatRename: (id: string, title: string) => invoke<void>('chat_rename', { id, title }),
   listSmartRules: () => invoke<SmartRule[]>('list_smart_rules'),

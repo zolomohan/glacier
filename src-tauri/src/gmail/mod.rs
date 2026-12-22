@@ -343,7 +343,7 @@ impl GmailClient {
         *self.token.lock().await = Some(token);
     }
 
-    async fn access_token(&self) -> Result<String> {
+    pub(crate) async fn access_token(&self) -> Result<String> {
         let mut guard = self.token.lock().await;
         if let Some(token) = guard.as_ref() {
             if token.is_valid() {

@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::config::{OAuthConfig, CONNECT_SCOPE};
+use crate::mail::SignedOut;
 
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
@@ -276,8 +277,17 @@ pub struct AuthClient {
 
 impl AuthClient {
     pub fn new() -> Result<AuthClient> {
+        AuthClient::with(OAuthConfig::load()?)
+    }
+
+    #[cfg(test)]
+    pub fn with_config(client_id: &str, client_secret: &str) -> Result<AuthClient> {
+        AuthClient::with(OAuthConfig { client_id: client_id.into(), client_secret: client_secret.into() })
+    }
+
+    fn with(config: OAuthConfig) -> Result<AuthClient> {
         Ok(AuthClient {
-            config: OAuthConfig::load()?,
+            config,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()?,
@@ -385,7 +395,7 @@ impl AuthClient {
     /// Trades the stored refresh token for a fresh access token.
     pub async fn refresh(&self, email: &str) -> Result<AccessToken> {
         let refresh_token = TokenStore::refresh_token(email)?
-            .ok_or_else(|| anyhow!("no saved credentials for {email}; connect the account again"))?;
+            .ok_or_else(|| SignedOut(format!("The Google sign-in for {email} is gone. Sign in again.")))?;
 
         let res = self
             .http
@@ -408,7 +418,7 @@ impl AuthClient {
             let body = res.text().await.unwrap_or_default();
             if body.contains("invalid_grant") {
                 TokenStore::delete(email).ok();
-                bail!("your Google sign-in has expired; connect the account again");
+                return Err(SignedOut(format!("Your Google sign-in for {email} has expired. Sign in again.")).into());
             }
             bail!("Google rejected the token refresh: {body}");
         }

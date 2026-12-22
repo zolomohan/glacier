@@ -144,6 +144,7 @@ pub struct AccountRow {
     pub display_name: Option<String>,
     pub picture_url: Option<String>,
     pub initial_sync_done: bool,
+    pub provider: crate::mail::Provider,
 }
 
 /// A rule the user has set on a sender or a domain, in either direction.
@@ -313,6 +314,15 @@ impl Db {
         Ok(id)
     }
 
+    /// Records who hosts an account. Set once, on first connect.
+    pub fn set_provider(&self, account_id: i64, provider: crate::mail::Provider) -> Result<()> {
+        self.conn.execute(
+            "UPDATE accounts SET provider = ?2 WHERE id = ?1",
+            params![account_id, provider.as_str()],
+        )?;
+        Ok(())
+    }
+
     pub fn add_alias(&self, account_id: i64, address: &Address) -> Result<()> {
         self.conn.execute(
             "INSERT INTO account_aliases (account_id, email, canonical)
@@ -356,7 +366,7 @@ impl Db {
     /// Every connected account, for the switcher.
     pub fn list_accounts(&self) -> Result<Vec<AccountRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, email, display_name, picture_url, initial_sync_done
+            "SELECT id, email, display_name, picture_url, initial_sync_done, provider
              FROM accounts ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], account_row)?;
@@ -368,7 +378,7 @@ impl Db {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, email, display_name, picture_url, initial_sync_done
+                "SELECT id, email, display_name, picture_url, initial_sync_done, provider
                  FROM accounts WHERE id = ?1",
                 params![account_id],
                 account_row,
@@ -2274,6 +2284,12 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute("ALTER TABLE accounts ADD COLUMN picture_url TEXT", [])?;
     }
 
+    // Every account from before there was a choice is a Gmail one.
+    if !column_exists(conn, "accounts", "provider")? {
+        conn.execute("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'gmail'", [])?;
+    }
+    crate::icloud::store::ensure_tables(conn)?;
+
     if !column_exists(conn, "accounts", "gatekeeper_mode")? {
         conn.execute(
             "ALTER TABLE accounts ADD COLUMN gatekeeper_mode TEXT NOT NULL DEFAULT 'balanced'",
@@ -2428,6 +2444,7 @@ fn account_row(r: &rusqlite::Row) -> rusqlite::Result<AccountRow> {
         display_name: r.get(2)?,
         picture_url: r.get(3)?,
         initial_sync_done: r.get::<_, i64>(4)? == 1,
+        provider: crate::mail::Provider::parse(&r.get::<_, String>(5)?),
     })
 }
 
@@ -2488,6 +2505,37 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let id = db.upsert_account(&addr("me@gmail.com")).unwrap();
         (db, id)
+    }
+
+    /// A database from before accounts had a provider: everything in it is
+    /// kept, and the account is a Gmail one.
+    #[test]
+    fn an_older_database_opens_with_everything_in_it() {
+        let (db, id) = db();
+        crate::chat::ensure_table(&db).unwrap();
+        record(&db, id, "a@example.com", "t1", 1, Placement::Inbox);
+        db.upsert_folder(id, "Receipts", "Label_7").unwrap();
+        db.set_history_id(id, "123").unwrap();
+        crate::chat::save_chat(&db, id, "c1", "Hello", &[], &[]).unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TABLE imap_locations; DROP TABLE imap_folders;
+                 ALTER TABLE accounts DROP COLUMN provider;",
+            )
+            .unwrap();
+
+        for _ in 0..2 {
+            migrate(&db.conn).unwrap();
+        }
+
+        let account = db.account(id).unwrap().unwrap();
+        assert_eq!(account.provider, crate::mail::Provider::Gmail);
+        assert_eq!(db.history_id(id).unwrap().as_deref(), Some("123"));
+        assert_eq!(db.list_folders(id).unwrap().len(), 1);
+        assert_eq!(crate::chat::list_chats(&db, id).unwrap().len(), 1);
+        let mail: i64 = db.conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(mail, 1);
+        assert!(crate::icloud::store::folders(&db.conn, id).unwrap().is_empty());
     }
 
     fn place(db: &Db, account: i64, from: &str, thread: &str, at: i64) -> Placement {

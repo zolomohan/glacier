@@ -6,6 +6,8 @@ pub mod config;
 pub mod db;
 pub mod filing;
 pub mod gmail;
+pub mod icloud;
+pub mod mail;
 pub mod model;
 pub mod sync;
 pub mod triage;
@@ -37,6 +39,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::connect_account,
+            commands::connect_icloud,
             commands::disconnect_account,
             commands::list_accounts,
             commands::switch_account,

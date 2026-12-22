@@ -138,10 +138,13 @@ export const isAutoKey = (e: { key: string; shiftKey: boolean; metaKey: boolean;
 
 // ------------------------------------------------------------- the store
 
-let state: State = {
+/** The account the chat belongs to. Its chats are its own. */
+let account = '';
+
+/** A chat with nothing in it. */
+const EMPTY = {
   chatId: null,
   title: '',
-  chats: [],
   selection: null,
   askingSelection: null,
   messages: [],
@@ -152,8 +155,9 @@ let state: State = {
   decisions: {},
   error: null,
   returned: null,
-  draft: '',
-};
+} satisfies Partial<State>;
+
+let state: State = { ...EMPTY, chats: [], draft: '' };
 const subscribers = new Set<() => void>();
 function set(next: Partial<State>) {
   state = { ...state, ...next };
@@ -213,7 +217,7 @@ async function send(messages: unknown[], fallback: unknown[], asking: string | n
   set({ run, live: [], asking, error: null, returned: null, pending: [], decisions: {} });
   let reply;
   try {
-    reply = await api.chatAsk(run, messages, decisions);
+    reply = await api.chatAsk(account, run, messages, decisions);
   } catch (err) {
     if (state.run !== run) return;
     const message = errorText(err);
@@ -250,7 +254,7 @@ async function send(messages: unknown[], fallback: unknown[], asking: string | n
 async function persist() {
   if (!state.chatId || state.messages.length === 0) return;
   try {
-    await api.chatSave(state.chatId, state.title, state.messages, state.pending);
+    await api.chatSave(account, state.chatId, state.title, state.messages, state.pending);
     await refreshChats();
   } catch (err) {
     set({ error: `The chat couldn't be saved: ${errorText(err)}` });
@@ -259,39 +263,56 @@ async function persist() {
 
 export async function refreshChats() {
   if (!isDesktop) return;
+  const of = account;
   try {
-    set({ chats: await api.chatList() });
+    const chats = await api.chatList();
+    if (of === account) set({ chats });
   } catch {
     /* the list stays as it was */
   }
 }
 
-// The chat that was open, reopened at launch.
+// The chat that was open in each account, reopened at launch and on a switch.
 const LAST_KEY = 'glacier.chat.last';
+const lastKey = () => `${LAST_KEY}:${account}`;
 function remember(id: string | null) {
   try {
-    if (id) localStorage.setItem(LAST_KEY, id);
-    else localStorage.removeItem(LAST_KEY);
+    if (id) localStorage.setItem(lastKey(), id);
+    else localStorage.removeItem(lastKey());
   } catch {
     /* this visit only */
   }
 }
 
-/** Reopens the chat that was open when the app last closed. */
-export async function restoreLastChat() {
+/** Turns to an account's chats, reopening the one that was last open there.
+ *  A question still being answered in the account before is stopped. */
+export async function openAccountChats(email: string) {
+  if (email === account) return;
+  if (state.run) stop();
+  account = email;
+  set({ ...EMPTY, chats: [] });
   let id: string | null = null;
   try {
-    id = localStorage.getItem(LAST_KEY);
+    // Kept without an account's name while there could only be one.
+    const old = localStorage.getItem(LAST_KEY);
+    if (old) {
+      localStorage.setItem(lastKey(), old);
+      localStorage.removeItem(LAST_KEY);
+    }
+    id = localStorage.getItem(lastKey());
   } catch {
     /* nothing to restore */
   }
   if (id && !state.chatId && state.messages.length === 0) await openChat(id);
+  else await refreshChats();
 }
 
 export async function openChat(id: string) {
   if (state.run || id === state.chatId) return;
+  const of = account;
   try {
     const chat = await api.chatLoad(id);
+    if (of !== account) return;
     if (!chat) {
       remember(null);
       return void refreshChats();
@@ -374,7 +395,7 @@ export async function ask(question: string) {
   const asked = [...before, { role: 'user', content }];
   // Saved before Claude answers, so a question survives the app quitting
   // mid-answer: reopened, it comes back in the composer to send again.
-  void api.chatSave(state.chatId!, state.title, asked, []).then(refreshChats).catch(() => {});
+  void api.chatSave(account, state.chatId!, state.title, asked, []).then(refreshChats).catch(() => {});
   await send(asked, before, q);
 }
 
@@ -406,20 +427,7 @@ export function stop() {
 export function newChat() {
   if (state.run) stop();
   remember(null);
-  set({
-    chatId: null,
-    title: '',
-    selection: null,
-    askingSelection: null,
-    messages: [],
-    live: null,
-    run: null,
-    asking: null,
-    pending: [],
-    decisions: {},
-    error: null,
-    returned: null,
-  });
+  set(EMPTY);
 }
 
 export function setDraft(draft: string) {

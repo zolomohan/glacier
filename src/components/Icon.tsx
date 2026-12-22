@@ -1,7 +1,7 @@
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowRight, ArrowUp, AtSign, Ban, Bell, Bookmark, Check,
   CheckCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleDashed, Clapperboard,
-  Clock3, CornerUpLeft, Eye, EyeOff, FileText, Folder, FolderOpen, FolderPlus, History, Inbox, Info, KeyRound,
+  Clock3, Cloud, CornerUpLeft, Eye, EyeOff, FileText, Folder, FolderOpen, FolderPlus, History, Inbox, Info, KeyRound,
   LogOut, Mail, MailOpen, Maximize2, Megaphone, MessagesSquare, Minus, Moon, MoreHorizontal,
   MousePointer2, Newspaper, PanelLeft, Paperclip,
   Pencil, Plane, Plus, Receipt, RefreshCw, Search, Send, Settings, ShieldCheck, Sparkles, Square, SquarePen,
@@ -32,6 +32,7 @@ export const ICONS: Record<string, LucideIcon> = {
   'circle-dashed': CircleDashed,
   clapperboard: Clapperboard,
   'clock-3': Clock3,
+  cloud: Cloud,
   'corner-up-left': CornerUpLeft,
   eye: Eye,
   'eye-off': EyeOff,

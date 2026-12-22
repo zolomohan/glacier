@@ -6,6 +6,7 @@ import { Toasts } from './components/Toasts';
 import { Icon } from './components/Icon';
 import { Button } from './components/ui';
 import { Mark } from './components/Mark';
+import { ConnectIcloud } from './components/ConnectIcloud';
 import { AgentGrip, useAgentWidth } from './components/AgentGrip';
 import { Footer, SidebarControl } from './components/Shell';
 import { Tooltips } from './components/Tooltips';
@@ -13,8 +14,8 @@ import type { ReaderEmail } from './components/Reader';
 import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
-import { api, errorText, isDesktop, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
-import { ask, bringEmails, newChat, pickEmails, prefill, restoreLastChat } from './lib/chat';
+import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type Provider, type SmartRule, type SyncProgress } from './lib/api';
+import { ask, bringEmails, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
 import { useMediaQuery } from './lib/media';
 import { ease } from './lib/motion';
 import { toast, toastError } from './lib/toasts';
@@ -63,16 +64,20 @@ const fromRow = (e: EmailRow): ReaderEmail => ({
 export default function App() {
   const [booted, setBooted] = useState(false);
   const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [ai, setAi] = useState<AiInfo | null>(null);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [rules, setRules] = useState<SmartRule[]>([]);
   const [route, setRoute] = useState<Route>('important');
   const [theme, setTheme] = useState<Theme>(initialTheme);
-  const [syncing, setSyncing] = useState(false);
-  const [progress, setProgress] = useState<SyncProgress | null>(null);
+  /** The accounts being checked for mail, and how far along each is. */
+  const [syncingAll, setSyncingAll] = useState<string[]>([]);
+  const [progressAll, setProgressAll] = useState<Record<string, SyncProgress>>({});
   const [refreshKey, setRefreshKey] = useState(0);
   const [connecting, setConnecting] = useState(false);
+  /** The iCloud sign-in, for a new account or for one that's here already. */
+  const [icloud, setIcloud] = useState<{ email?: string } | null>(null);
   /** An email opened from the chat, to read where mail is read. */
   const [peek, setPeek] = useState<ReaderEmail | null>(null);
   const [settings, setSettings] = useState<Section | null>(null);
@@ -143,17 +148,34 @@ export default function App() {
     }
   }, []);
 
+  /** The account on screen, for answers that arrive after a switch. */
+  const onScreen = useRef<string | null>(null);
+  onScreen.current = account?.email ?? null;
+
+  const loadAccounts = useCallback(async () => {
+    try {
+      const all = await api.listAccounts();
+      setAccounts(all);
+      setAccount((was) => all.find((a) => a.email === was?.email) ?? was);
+    } catch {
+      /* the switcher keeps what it had */
+    }
+  }, []);
+
   /** Everything the sidebar counts. */
   const loadSide = useCallback(async () => {
+    void loadAccounts();
+    const of = onScreen.current;
     try {
       const [c, f, r] = await Promise.all([api.counts(), api.listFolders(), api.listSmartRules()]);
+      if (of !== onScreen.current) return;
       setCounts(c);
       setFolders(f);
       setRules(r);
     } catch {
       /* the sidebar keeps what it had */
     }
-  }, []);
+  }, [loadAccounts]);
 
   const mailChanged = useCallback(() => {
     setRefreshKey((k) => k + 1);
@@ -175,12 +197,12 @@ export default function App() {
   useEffect(() => {
     if (!account) return;
     void loadSide();
-    void restoreLastChat();
-    if (!account.initial_sync_done) void sync();
+    void openAccountChats(account.email);
+    if (!account.initial_sync_done) void sync(account);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.email]);
 
-  // The chat changed something in Gmail.
+  // The chat changed something in the mailbox.
   useEffect(() => {
     if (!isDesktop) return;
     const un = listen('mail-changed', mailChanged);
@@ -189,42 +211,56 @@ export default function App() {
 
   useEffect(() => {
     if (!isDesktop) return;
-    const un = listen<SyncProgress>('sync-progress', (e) => setProgress(e.payload));
+    const un = listen<SyncProgress>('sync-progress', (e) => setProgressAll((all) => ({ ...all, [e.payload.account]: e.payload })));
     return () => void un.then((f) => f());
   }, []);
 
-  const syncingRef = useRef(false);
-  const sync = async (quiet = false) => {
-    if (!account || syncingRef.current) return;
-    syncingRef.current = true;
-    setSyncing(true);
+  const running = useRef(new Set<string>());
+  const sync = async (of: AccountInfo, quiet = false) => {
+    const { email } = of;
+    if (running.current.has(email)) return;
+    running.current.add(email);
+    setSyncingAll([...running.current]);
     try {
-      const report = await api.syncNow();
-      mailChanged();
-      if (report.triage_error && !quiet) toastError(`Claude couldn't sort new mail: ${report.triage_error}`);
+      const report = await api.syncNow(email);
+      if (email === onScreen.current) mailChanged();
+      else void loadAccounts();
+      const where = accounts.length > 1 ? ` in ${email}` : '';
+      if (report.triage_error && !quiet) toastError(`Claude couldn't sort new mail${where}: ${report.triage_error}`);
       else if (report.promotions > 0 || report.filed > 0) {
         const bits = [
           report.promotions > 0 && `moved ${report.promotions.toLocaleString()} email${report.promotions === 1 ? '' : 's'} to Junk`,
           report.filed > 0 && `filed ${report.filed.toLocaleString()} into your folders`,
         ].filter(Boolean);
-        toast(`Claude ${bits.join(' and ')}`);
+        toast(`Claude ${bits.join(' and ')}${where}`);
       }
-      if (!account.initial_sync_done) setAccount(await api.currentAccount());
     } catch (e) {
       if (!quiet) toastError(errorText(e));
+      // It may be that the account needs signing in to again.
+      void loadAccounts();
     } finally {
-      syncingRef.current = false;
-      setSyncing(false);
-      setProgress(null);
+      running.current.delete(email);
+      setSyncingAll([...running.current]);
+      setProgressAll(({ [email]: _, ...rest }) => rest);
     }
   };
-  const syncFn = useRef(sync);
-  syncFn.current = sync;
+
+  /** Checks every account, the one on screen first and one after another. */
+  const syncAll = async (quiet = false) => {
+    if (!account) return;
+    await sync(account, quiet);
+    const all = await api.listAccounts().catch(() => accounts);
+    for (const a of all) if (a.email !== account.email) await sync(a, true);
+  };
+  const syncFn = useRef(syncAll);
+  syncFn.current = syncAll;
+  const anyAccount = account !== null;
   useEffect(() => {
-    if (!account?.initial_sync_done) return;
+    if (!anyAccount) return;
+    void syncFn.current(true);
     const t = window.setInterval(() => void syncFn.current(true), BACKGROUND_SYNC_MS);
     return () => window.clearInterval(t);
-  }, [account?.email, account?.initial_sync_done]);
+  }, [anyAccount]);
 
   const go = (to: Route) => {
     setPeek(null);
@@ -301,10 +337,40 @@ export default function App() {
     void ask(DISCARD);
   };
 
-  const connect = async () => {
+  /** Puts another account on screen: its mail, its folders, its chats. */
+  const show = (to: AccountInfo) => {
+    if (to.email !== account?.email) {
+      setCounts(null);
+      setFolders([]);
+      setRules([]);
+      go('important');
+    }
+    setAccount(to);
+  };
+
+  const switchTo = async (to: AccountInfo) => {
+    if (to.email === account?.email) return;
+    try {
+      show(await api.switchAccount(to.email));
+    } catch (e) {
+      toastError(errorText(e));
+    }
+  };
+
+  /** A new account, or one just signed in to again. */
+  const connected = (a: AccountInfo) => {
+    setIcloud(null);
+    setSettings(null);
+    show(a);
+    void loadAccounts();
+    void sync(a);
+  };
+
+  const connect = async (provider: Provider, email?: string) => {
+    if (provider === 'icloud') return setIcloud({ email });
     setConnecting(true);
     try {
-      setAccount(await api.connectAccount());
+      connected(await api.connectAccount());
     } catch (e) {
       toastError(errorText(e));
     } finally {
@@ -312,21 +378,35 @@ export default function App() {
     }
   };
 
-  const disconnect = async () => {
-    if (!account) return;
+  const disconnect = async (gone: AccountInfo) => {
     try {
-      await api.disconnectAccount(account.email);
-      setAccount(await api.currentAccount());
-      newChat();
-      setSettings(null);
-      go('important');
+      await api.disconnectAccount(gone.email);
+      const left = await api.currentAccount();
+      if (left) show(left);
+      else setAccount(null);
+      if (!left) setSettings(null);
+      setAccounts(await api.listAccounts());
     } catch (e) {
       toastError(errorText(e));
     }
   };
 
+  const signIn = (
+    <ConnectIcloud open={icloud !== null} email={icloud?.email} onClose={() => setIcloud(null)} onConnected={connected} />
+  );
+
   if (!booted) return <div className="boot" />;
-  if (!account) return <Welcome onConnect={connect} connecting={connecting} />;
+  if (!account) {
+    return (
+      <>
+        <Welcome onConnect={(p) => void connect(p)} connecting={connecting} />
+        {signIn}
+      </>
+    );
+  }
+
+  const syncing = syncingAll.includes(account.email);
+  const progress = progressAll[account.email];
 
   const folderId = folderOf(route);
   const folder = folderId !== null ? folders.find((f) => f.id === folderId) : undefined;
@@ -337,11 +417,14 @@ export default function App() {
       onNavigate={go}
       onNewChat={startChat}
       account={account}
+      accounts={accounts}
+      onSwitch={(a) => void switchTo(a)}
+      onAdd={(p) => void connect(p)}
       counts={counts}
       folders={folders}
       rules={rules}
       syncing={syncing}
-      onSync={() => void sync()}
+      onSync={() => void syncAll()}
       theme={theme}
       onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
       onOpenSettings={() => setSettings('claude')}
@@ -370,8 +453,17 @@ export default function App() {
         <main className="main">
           <div className="stage">
             <div className="panel mail-panel">
+              {account.needs_sign_in && (
+                <div className="sign-in-bar" role="status">
+                  <Icon name="alert-circle" size={14} strokeWidth={2.2} />
+                  <p>{PROVIDER_NAME[account.provider]} needs you to sign in again before new mail can arrive.</p>
+                  <Button tone="primary" size="sm" onClick={() => void connect(account.provider, account.email)} disabled={connecting}>
+                    {connecting ? 'Waiting for Google…' : 'Sign in'}
+                  </Button>
+                </div>
+              )}
               <Mailbox
-                key={route === 'search' ? 'search' : 'mail'}
+                key={`${account.email} ${route === 'search' ? 'search' : 'mail'}`}
                 view={folderId !== null ? { folder: folderId } : route === 'search' ? 'important' : (route as MailView)}
                 searching={route === 'search'}
                 counts={counts}
@@ -446,12 +538,15 @@ export default function App() {
           onSection={setSettings}
           ai={ai}
           onAiChanged={loadAi}
-          account={account}
-          onDisconnect={disconnect}
+          accounts={accounts}
+          onDisconnect={(a) => void disconnect(a)}
+          onAdd={(p) => void connect(p)}
+          onSignIn={(a) => void connect(a.provider, a.email)}
           theme={theme}
           onTheme={setTheme}
           onRulesChanged={loadSide}
         />
+        {signIn}
         <Toasts />
         <Tooltips />
       </div>
@@ -478,7 +573,7 @@ function SyncStatus({ progress }: { progress: SyncProgress }) {
   );
 }
 
-function Welcome({ onConnect, connecting }: { onConnect: () => void; connecting: boolean }) {
+function Welcome({ onConnect, connecting }: { onConnect: (provider: Provider) => void; connecting: boolean }) {
   return (
     <div className="welcome-screen">
       <div className="titlebar-drag" data-tauri-drag-region />
@@ -489,10 +584,15 @@ function Welcome({ onConnect, connecting }: { onConnect: () => void; connecting:
           Email with Claude at the centre. It reads every new message, shows you only what matters, keeps ads out of sight, and
           does the tidying when you ask.
         </p>
-        <Button tone="primary" size="lg" icon="mail" onClick={onConnect} disabled={connecting}>
-          {connecting ? 'Waiting for Google…' : 'Connect Gmail'}
-        </Button>
-        <small>Your mail stays in Gmail. Glacier keeps a local index on this Mac.</small>
+        <div className="welcome-actions">
+          <Button tone="primary" size="lg" icon="mail" onClick={() => onConnect('gmail')} disabled={connecting}>
+            {connecting ? 'Waiting for Google…' : 'Connect Gmail'}
+          </Button>
+          <Button size="lg" icon="cloud" onClick={() => onConnect('icloud')} disabled={connecting}>
+            Connect iCloud
+          </Button>
+        </div>
+        <small>Your mail stays where it is. Glacier keeps a local index on this Mac.</small>
       </motion.div>
       <Toasts />
     </div>

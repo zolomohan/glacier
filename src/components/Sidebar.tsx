@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon';
 import { CardArt } from './Mark';
-import { MenuList, Popover } from './Popover';
-import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
+import { MenuList, Popover, type MenuEntry } from './Popover';
+import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type Provider, type SmartRule } from '../lib/api';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
 export type Route = 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
@@ -21,6 +21,9 @@ export function Sidebar({
   onNavigate,
   onNewChat,
   account,
+  accounts,
+  onSwitch,
+  onAdd,
   counts,
   folders,
   rules,
@@ -35,6 +38,10 @@ export function Sidebar({
   onNavigate: (route: Route) => void;
   onNewChat: () => void;
   account: AccountInfo;
+  /** Every connected account, the one on screen included. */
+  accounts: AccountInfo[];
+  onSwitch: (account: AccountInfo) => void;
+  onAdd: (provider: Provider) => void;
   counts: Counts | null;
   folders: Folder[];
   rules: SmartRule[];
@@ -65,6 +72,9 @@ export function Sidebar({
       <header className="side-head" data-tauri-drag-region>
         <AccountMenu
           account={account}
+          accounts={accounts}
+          onSwitch={onSwitch}
+          onAdd={onAdd}
           syncing={syncing}
           onSync={onSync}
           theme={theme}
@@ -309,6 +319,9 @@ function NavGroup({ label, storageKey, children }: { label: string; storageKey: 
 
 function AccountMenu({
   account,
+  accounts,
+  onSwitch,
+  onAdd,
   syncing,
   onSync,
   theme,
@@ -316,6 +329,9 @@ function AccountMenu({
   onOpenSettings,
 }: {
   account: AccountInfo;
+  accounts: AccountInfo[];
+  onSwitch: (account: AccountInfo) => void;
+  onAdd: (provider: Provider) => void;
   syncing: boolean;
   onSync: () => void;
   theme: 'light' | 'dark';
@@ -325,6 +341,15 @@ function AccountMenu({
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const name = account.display_name || account.email;
+  const others = accounts.some((a) => a.email !== account.email && (a.unread > 0 || a.needs_sign_in));
+  const switcher: MenuEntry[] = accounts.map((a) => ({
+    id: a.email,
+    label: a.email,
+    icon: a.provider === 'icloud' ? 'cloud' : 'mail',
+    detail: a.needs_sign_in ? 'Sign in' : a.unread > 0 ? (a.unread > 999 ? '999+' : String(a.unread)) : undefined,
+    checked: a.email === account.email,
+    run: () => onSwitch(a),
+  }));
   return (
     <>
       <button
@@ -333,19 +358,25 @@ function AccountMenu({
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         title={account.email}
+        aria-label={`${name}, account menu${others ? ', unread mail in another account' : ''}`}
       >
         <span className="account-mark" aria-hidden>
           {name.trim().slice(0, 2).toUpperCase()}
+          {others && <i className="account-dot" />}
         </span>
         <span className="account-name">{name}</span>
         <Icon name={syncing ? 'refresh-cw' : 'chevron-down'} size={10} strokeWidth={3} className={syncing ? 'spin' : ''} />
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor={button} width={230} label="Account menu">
+      <Popover open={open} onClose={() => setOpen(false)} anchor={button} width={270} label="Account menu">
         <MenuList
           onDone={() => setOpen(false)}
           entries={[
+            ...switcher,
+            { id: 'add-gmail', label: 'Add Gmail account…', icon: 'plus', separated: true, run: () => onAdd('gmail') },
+            { id: 'add-icloud', label: 'Add iCloud account…', icon: 'plus', run: () => onAdd('icloud') },
             {
               id: 'settings',
+              separated: true,
               label: 'Settings…',
               keys: ['⌘', ','],
               run: onOpenSettings,

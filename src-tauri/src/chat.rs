@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ai::{self, Credential};
+use crate::mail::Provider;
 use crate::commands::{self, AppState};
 use crate::db::Db;
 
@@ -478,7 +479,7 @@ async fn read_email(app: &AppHandle, input: &Value) -> Result<Value> {
     let id = input["id"].as_str().ok_or("read_email needs an id")?;
     let state = app.state::<AppState>();
     let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let m = session.gmail.get_message_full(id).await.map_err(|e| format!("{e:#}"))?;
+    let m = session.mail.get_message_full(id).await.map_err(|e| format!("{e:#}"))?;
     let text = commands::extract_part(&m, "text/plain")
         .or_else(|| commands::extract_part(&m, "text/html").map(|h| html_to_text(&h)))
         .unwrap_or_else(|| m.snippet.clone());
@@ -523,7 +524,7 @@ async fn open_attachment(app: &AppHandle, input: &Value) -> Result<Value> {
     let part = input["part"].as_str().ok_or("open_attachment needs the attachment's part")?;
     let state = app.state::<AppState>();
     let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let (info, bytes) = session.gmail.attachment(id, part).await.map_err(|e| format!("{e:#}"))?;
+    let (info, bytes) = session.mail.attachment(id, part).await.map_err(|e| format!("{e:#}"))?;
     let mime = info.mime_type.to_lowercase();
     let name = info.filename.to_lowercase();
     let head = format!(
@@ -751,7 +752,7 @@ async fn apply(app: &AppHandle, name: &str, input: &Value) -> Result<Value> {
             };
             let (folder_id, label_id) = found.ok_or_else(|| format!("There's no folder called {name}."))?;
             for chunk in ids.chunks(500) {
-                crate::sync::file_into(&session.gmail, &state.db, session.account_id, chunk, folder_id, &label_id, false)
+                crate::sync::file_into(&session.mail, &state.db, session.account_id, chunk, folder_id, &label_id, false)
                     .await
                     .map_err(|e| format!("{e:#}"))?;
             }
@@ -799,7 +800,7 @@ async fn rename_folder(app: &AppHandle, input: &Value) -> Result<Value> {
     // Parents the new name needs, other than itself.
     let parents = crate::filing::with_parents(&to);
     for parent in &parents[..parents.len() - 1] {
-        crate::sync::ensure_folder(&session.gmail, &state.db, session.account_id, parent)
+        crate::sync::ensure_folder(&session.mail, &state.db, session.account_id, parent)
             .await
             .map_err(|e| format!("{e:#}"))?;
     }
@@ -808,7 +809,7 @@ async fn rename_folder(app: &AppHandle, input: &Value) -> Result<Value> {
         db.rename_folder_tree(session.account_id, &from, &to).map_err(|e| e.to_string())?
     };
     for (_, new, label) in &renamed {
-        session.gmail.rename_label(label, new).await.map_err(|e| format!("{e:#}"))?;
+        session.mail.rename_label(label, new).await.map_err(|e| format!("{e:#}"))?;
     }
     Ok(json!({ "done": true, "renamed": renamed.iter().map(|(old, new, _)| json!({ "from": old, "to": new })).collect::<Vec<_>>() }))
 }
@@ -832,7 +833,7 @@ async fn merge_folders(app: &AppHandle, input: &Value) -> Result<Value> {
     };
     let (into_id, into_label) = match existing_into {
         Some((id, _, label)) => (id, label),
-        None => crate::sync::ensure_folder(&session.gmail, &state.db, session.account_id, &into)
+        None => crate::sync::ensure_folder(&session.mail, &state.db, session.account_id, &into)
             .await
             .map_err(|e| format!("{e:#}"))?,
     };
@@ -864,7 +865,7 @@ async fn merge_folders(app: &AppHandle, input: &Value) -> Result<Value> {
         };
         for chunk in ids.chunks(500) {
             session
-                .gmail
+                .mail
                 .batch_modify(chunk, &[into_label.as_str()], &[label.as_str()])
                 .await
                 .map_err(|e| format!("{e:#}"))?;
@@ -879,7 +880,7 @@ async fn merge_folders(app: &AppHandle, input: &Value) -> Result<Value> {
             let db = state.db.lock().unwrap();
             db.repoint_folder(session.account_id, *id, into_id).map_err(|e| e.to_string())?;
         }
-        session.gmail.delete_label(label).await.map_err(|e| format!("{e:#}"))?;
+        session.mail.delete_label(label).await.map_err(|e| format!("{e:#}"))?;
     }
     Ok(json!({
         "done": true,
@@ -900,7 +901,7 @@ async fn create_smart_folder(app: &AppHandle, input: &Value) -> Result<Value> {
     let full = folder_path(&full)?;
     let state = app.state::<AppState>();
     let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let (folder_id, _) = crate::sync::ensure_folder(&session.gmail, &state.db, session.account_id, &full)
+    let (folder_id, _) = crate::sync::ensure_folder(&session.mail, &state.db, session.account_id, &full)
         .await
         .map_err(|e| format!("{e:#}"))?;
     let db = state.db.lock().unwrap();
@@ -1027,9 +1028,18 @@ async fn answer_calls(
     Ok(json!({ "role": "user", "content": results }))
 }
 
-fn system_prompt(account: &str) -> String {
+/// The tools' words for the mailbox are Gmail's; an iCloud account hears its own.
+fn in_words_of(provider: Provider, text: &str) -> String {
+    match provider {
+        Provider::Gmail => text.to_string(),
+        Provider::Icloud => text.replace("Gmail", provider.name()),
+    }
+}
+
+fn system_prompt(account: &str, provider: Provider) -> String {
+    let provider = provider.name();
     format!(
-        "You are Glacier, the email assistant in a desktop mail app. You work in {account}'s Gmail through the tools here; this chat is the main way they use their email.
+        "You are Glacier, the email assistant in a desktop mail app. You work in {account}'s {provider} through the tools here; this chat is the main way they use their email.
 
 Every new email is triaged by Claude one of two ways: important (stays in the inbox) or junk (archived out of the inbox into a section of Junk: Junk/Promotions, Junk/Newsletters, Junk/Notifications or Junk/Social, unless a Junk rule of the user's claims it first). When unsure, triage keeps it important. Nothing is ever deleted. find_emails returns each email's bucket (\"promotion\" means junk) and a one-line reason.
 
@@ -1077,18 +1087,19 @@ pub async fn ask(
         _ => return Err("Ask a question first.".into()),
     };
     let cred = ai::credential_async().await?;
-    let (account, account_id, model) = {
+    let (account, account_id, provider, model) = {
         let state = app.state::<AppState>();
         let session = state.session().await.map_err(|e| format!("{e:#}"))?;
         let db = state.db.lock().unwrap();
         let model = db.ai_model().ok().flatten().unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
-        (session.email.clone(), session.account_id, model)
+        (session.email.clone(), session.account_id, session.mail.provider(), model)
     };
     let client = ai::client(Duration::from_secs(10 * 60))?;
-    let system = system_prompt(&account);
+    let system = system_prompt(&account, provider);
     let now = chrono::Local::now();
     let dated = format!("It is now {} ({}).", now.format("%Y-%m-%d %H:%M"), now.format("%A"));
-    let tools = tools();
+    let tools: Value =
+        serde_json::from_str(&in_words_of(provider, &tools().to_string())).map_err(|e| e.to_string())?;
 
     let result = async {
         if !waiting.is_empty() {
@@ -1486,11 +1497,16 @@ async fn account(state: &tauri::State<'_, AppState>) -> Result<i64> {
 #[tauri::command]
 pub async fn chat_ask(
     app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    account: String,
     run: String,
     messages: Vec<Value>,
     decisions: HashMap<String, bool>,
 ) -> Result<ChatReply> {
-    ask(app, run, messages, decisions).await
+    // The conversation belongs to this account to its end, even if the user
+    // switches to another while Claude is working.
+    let session = state.session_for(Some(&account)).await.map_err(|e| format!("{e:#}"))?;
+    crate::commands::acting_as(session, ask(app, run, messages, decisions)).await
 }
 
 #[tauri::command]
@@ -1515,12 +1531,13 @@ pub async fn chat_load(state: tauri::State<'_, AppState>, id: String) -> Result<
 #[tauri::command]
 pub async fn chat_save(
     state: tauri::State<'_, AppState>,
+    account: String,
     id: String,
     title: String,
     messages: Vec<Value>,
     pending: Vec<Value>,
 ) -> Result<()> {
-    let account_id = account(&state).await?;
+    let account_id = state.session_for(Some(&account)).await.map_err(|e| format!("{e:#}"))?.account_id;
     let db = state.db.lock().unwrap();
     save_chat(&db, account_id, &id, &title, &messages, &pending).map_err(|e| e.to_string())
 }

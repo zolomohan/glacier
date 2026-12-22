@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     -- profile scope was asked for, so nothing may depend on either being set.
     display_name      TEXT,
     picture_url       TEXT,
+    -- Who hosts the mail: 'gmail' or 'icloud'.
+    provider          TEXT    NOT NULL DEFAULT 'gmail',
     -- Cursor for incremental sync (§7). NULL until the first full import ends.
     history_id        TEXT,
     initial_sync_done INTEGER NOT NULL DEFAULT 0,

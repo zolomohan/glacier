@@ -144,7 +144,7 @@ function ApplyPicker() {
         className={`picker ${open ? 'is-open' : ''}`}
         aria-expanded={open}
         aria-label={`Changes: ${auto ? 'applied automatically' : 'ask first'}`}
-        data-tip={auto ? 'Changes apply without asking' : 'Nothing changes in Gmail until you apply it'}
+        data-tip={auto ? 'Changes apply without asking' : 'Nothing changes in your mail until you apply it'}
         data-tip-key="⇧Tab"
         onClick={() => setOpen((o) => !o)}
       >

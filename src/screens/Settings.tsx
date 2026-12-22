@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Icon } from '../components/Icon';
 import { Button, Confirm, Segmented, TextInput } from '../components/ui';
-import { api, errorText, JUNK_PREFIX, modelName, type AccountInfo, type AiInfo, type SmartRule } from '../lib/api';
+import { api, errorText, JUNK_PREFIX, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type Provider, type SmartRule } from '../lib/api';
 import { toast, toastError } from '../lib/toasts';
 
 export type Section = 'claude' | 'folders' | 'account' | 'appearance';
@@ -17,7 +17,7 @@ const GROUPS: { title: string; sections: { value: Section; label: string; icon: 
       { value: 'folders', label: 'Smart folders', icon: 'folder' },
     ],
   },
-  { title: 'Account', sections: [{ value: 'account', label: 'Gmail', icon: 'user-round' }] },
+  { title: 'Mail', sections: [{ value: 'account', label: 'Accounts', icon: 'user-round' }] },
 ];
 const LABELS = Object.fromEntries(GROUPS.flatMap((g) => g.sections.map((s) => [s.value, s.label]))) as Record<Section, string>;
 
@@ -27,8 +27,10 @@ export function Settings({
   onSection,
   ai,
   onAiChanged,
-  account,
+  accounts,
   onDisconnect,
+  onAdd,
+  onSignIn,
   theme,
   onTheme,
   onRulesChanged,
@@ -38,8 +40,10 @@ export function Settings({
   onSection: (s: Section | null) => void;
   ai: AiInfo | null;
   onAiChanged: () => Promise<void>;
-  account: AccountInfo | null;
-  onDisconnect: () => void;
+  accounts: AccountInfo[];
+  onDisconnect: (account: AccountInfo) => void;
+  onAdd: (provider: Provider) => void;
+  onSignIn: (account: AccountInfo) => void;
   theme: 'light' | 'dark';
   onTheme: (t: 'light' | 'dark') => void;
   onRulesChanged: () => void;
@@ -102,7 +106,9 @@ export function Settings({
               <h1>{LABELS[section]}</h1>
               {section === 'claude' && <ClaudePanel ai={ai} onChanged={onAiChanged} />}
               {section === 'folders' && <FoldersPanel onChanged={onRulesChanged} />}
-              {section === 'account' && <AccountPanel account={account} onDisconnect={onDisconnect} />}
+              {section === 'account' && (
+                <AccountPanel accounts={accounts} onDisconnect={onDisconnect} onAdd={onAdd} onSignIn={onSignIn} />
+              )}
               {section === 'appearance' && (
                 <Group>
                   <Row
@@ -412,35 +418,68 @@ function FoldersPanel({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-function AccountPanel({ account, onDisconnect }: { account: AccountInfo | null; onDisconnect: () => void }) {
-  const [confirm, setConfirm] = useState(false);
+function AccountPanel({
+  accounts,
+  onDisconnect,
+  onAdd,
+  onSignIn,
+}: {
+  accounts: AccountInfo[];
+  onDisconnect: (account: AccountInfo) => void;
+  onAdd: (provider: Provider) => void;
+  onSignIn: (account: AccountInfo) => void;
+}) {
+  const [leaving, setLeaving] = useState<AccountInfo | null>(null);
   return (
-    <Group>
-        <Row
-          title={account?.display_name ?? account?.email ?? 'Not connected'}
-          action={
-            account && (
-              <Button tone="danger" icon="log-out" onClick={() => setConfirm(true)}>
-                Disconnect
-              </Button>
-            )
-          }
-        >
-          {account?.email}
-        </Row>
+    <>
+      <Group>
+        {accounts.map((a) => (
+          <Row
+            key={a.email}
+            title={
+              <>
+                <Icon name={a.provider === 'icloud' ? 'cloud' : 'mail'} size={14} /> {a.email}
+              </>
+            }
+            action={
+              <div className="ai-settings-actions">
+                {a.needs_sign_in && (
+                  <Button tone="primary" onClick={() => onSignIn(a)}>
+                    Sign in
+                  </Button>
+                )}
+                <Button tone="ghost" onClick={() => setLeaving(a)}>
+                  Disconnect
+                </Button>
+              </div>
+            }
+          >
+            {[PROVIDER_NAME[a.provider], a.display_name, a.needs_sign_in && 'Needs you to sign in again'].filter(Boolean).join(' · ')}
+          </Row>
+        ))}
+      </Group>
+      <div className="settings-add">
+        <Button icon="plus" onClick={() => onAdd('gmail')}>
+          Add Gmail
+        </Button>
+        <Button icon="plus" onClick={() => onAdd('icloud')}>
+          Add iCloud
+        </Button>
+      </div>
       <Confirm
-        open={confirm}
-        title="Disconnect this account?"
+        open={leaving !== null}
+        title={`Disconnect ${leaving?.email}?`}
         confirmLabel="Disconnect"
         icon="log-out"
-        onCancel={() => setConfirm(false)}
+        onCancel={() => setLeaving(null)}
         onConfirm={() => {
-          setConfirm(false);
-          onDisconnect();
+          if (leaving) onDisconnect(leaving);
+          setLeaving(null);
         }}
       >
-        Glacier forgets this account on this Mac. Your mail in Gmail is left as it is.
+        Glacier forgets this account on this Mac, its saved chats included. Your mail in{' '}
+        {leaving && PROVIDER_NAME[leaving.provider]} is left as it is.
       </Confirm>
-    </Group>
+    </>
   );
 }
