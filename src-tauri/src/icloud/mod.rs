@@ -25,11 +25,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::db::Db;
 use crate::gmail::{label, Attachment, Label, Message};
+use crate::keychain::Vault;
 use crate::mail::SignedOut;
 use names::{quote, uid_set};
 use store::{Folder, Role};
 
-const KEYCHAIN_SERVICE: &str = "co.drivea.who-dis.icloud-password";
+const PASSWORDS: Vault = Vault {
+    service: "com.zolomohan.who-dis.icloud-password",
+    old_service: "co.drivea.who-dis.icloud-password",
+};
 
 /// Long enough for a big attachment, short enough that a dead connection
 /// doesn't hold everything up.
@@ -90,29 +94,16 @@ pub fn clean_sign_in(email: &str, password: &str) -> Result<(String, String)> {
 pub struct PasswordStore;
 
 impl PasswordStore {
-    fn entry(email: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, email).context("opening the system keychain")
-    }
-
     pub fn save(email: &str, password: &str) -> Result<()> {
-        PasswordStore::entry(email)?
-            .set_password(password)
-            .context("saving the iCloud password to the keychain")
+        PASSWORDS.save(email, password)
     }
 
     pub fn load(email: &str) -> Result<Option<String>> {
-        match PasswordStore::entry(email)?.get_password() {
-            Ok(p) => Ok(Some(p)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e).context("reading the iCloud password from the keychain"),
-        }
+        PASSWORDS.load(email)
     }
 
     pub fn delete(email: &str) -> Result<()> {
-        match PasswordStore::entry(email)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e).context("removing the iCloud password from the keychain"),
-        }
+        PASSWORDS.delete(email)
     }
 }
 

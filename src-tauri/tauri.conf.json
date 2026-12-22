@@ -38,7 +38,7 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "signingIdentity": "who-dis-dev"
+      "signingIdentity": "Apple Development"
     }
   }
 }

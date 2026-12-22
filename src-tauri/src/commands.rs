@@ -10,18 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
-use crate::auth::{AuthClient, TokenStore};
+use crate::auth::AuthClient;
 use crate::db::{Db, Folder, MessageSummary, RuleEntry, SenderSummary, View};
 use crate::gmail::{label, GmailClient, GATEKEEPER_LABEL};
 use crate::icloud::{IcloudClient, PasswordStore};
 use crate::mail::{is_signed_out, MailClient, Provider};
 use crate::model::{Address, GatekeeperMode, Placement, RuleStatus, SenderStatus};
 use crate::sync::{Progress, SyncEngine, SyncReport};
-
-/// Bumped whenever the app's code-signing identity changes, which is what
-/// invalidates the keychain's record of who may read its entries. See
-/// `AppState::reseat_keychain`.
-const KEYCHAIN_GENERATION: &str = "signed-dev-cert";
 
 /// Tauri needs errors it can serialise, and the UI needs a sentence rather
 /// than a debug dump.
@@ -137,10 +132,7 @@ impl AppState {
         let row = { self.db.lock().unwrap().account(account_id)? };
         let row = row.ok_or_else(|| anyhow!("That account isn't connected any more."))?;
         let mail = match row.provider {
-            Provider::Gmail => {
-                self.reseat_keychain();
-                MailClient::Gmail(GmailClient::new(row.email.clone(), self.auth.clone())?)
-            }
+            Provider::Gmail => MailClient::Gmail(GmailClient::new(row.email.clone(), self.auth.clone())?),
             Provider::Icloud => MailClient::Icloud(IcloudClient::saved(&row.email, self.db.clone(), account_id)),
         };
         let session = Session::new(row.email, account_id, mail);
@@ -182,39 +174,6 @@ impl AppState {
                 tracing::warn!("could not save the profile for account {}: {e:#}", session.account_id);
             }
         });
-    }
-
-    /// Hands the refresh tokens back to the keychain under the app's current
-    /// signature, once, so the password prompt stops coming back.
-    ///
-    /// A keychain entry remembers which app may read it as of the moment it was
-    /// written. Change how the app is signed — as this one did when dev builds
-    /// started being signed with a stable certificate — and every entry written
-    /// before that names an app macOS no longer recognises, so it asks the user
-    /// to authorise each read. Rewriting the entry is what re-establishes it;
-    /// see `TokenStore::reseat`.
-    ///
-    /// Best effort in both directions: a failure here is a prompt, not a broken
-    /// launch, so it neither stops the login nor records the generation — the
-    /// next launch tries again. iCloud passwords came later than the change of
-    /// signature and don't need it.
-    fn reseat_keychain(&self) {
-        let (done, accounts) = {
-            let db = self.db.lock().unwrap();
-            (db.keychain_generation(), db.list_accounts().unwrap_or_default())
-        };
-        if matches!(done, Ok(Some(ref g)) if g == KEYCHAIN_GENERATION) {
-            return;
-        }
-        for account in accounts.iter().filter(|a| a.provider == Provider::Gmail) {
-            if let Err(e) = TokenStore::reseat(&account.email) {
-                tracing::warn!("could not re-seat the keychain entry for {}: {e:#}", account.email);
-                return;
-            }
-        }
-        if let Err(e) = self.db.lock().unwrap().set_keychain_generation(KEYCHAIN_GENERATION) {
-            tracing::warn!("could not record the keychain generation: {e:#}");
-        }
     }
 
     async fn account_info(&self, account_id: i64) -> Result<Option<AccountInfo>> {
@@ -1979,8 +1938,6 @@ mod tests {
             account_row(&db, &Address::parse(email).unwrap(), provider).unwrap();
         }
         db.set_active_account("me@gmail.com").unwrap();
-        // Nothing here signs in, and the real keychain is left alone.
-        db.set_keychain_generation(KEYCHAIN_GENERATION).unwrap();
         AppState::new(db, AuthClient::with_config("id", "secret").unwrap())
     }
 

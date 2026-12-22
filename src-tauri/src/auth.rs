@@ -21,6 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::config::{OAuthConfig, CONNECT_SCOPE};
+use crate::keychain::Vault;
 use crate::mail::SignedOut;
 
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -29,8 +30,11 @@ const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const PROFILE_ENDPOINT: &str = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
 const USERINFO_ENDPOINT: &str = "https://www.googleapis.com/oauth2/v3/userinfo";
 
-/// Keychain service name. Entries are keyed by account email under it.
-const KEYCHAIN_SERVICE: &str = "co.drivea.who-dis.refresh-token";
+/// Refresh tokens, by account email.
+const TOKENS: Vault = Vault {
+    service: "com.zolomohan.who-dis.refresh-token",
+    old_service: "co.drivea.who-dis.refresh-token",
+};
 
 /// How long we'll wait at the consent screen before giving up and freeing the
 /// port. Generous: the user may have to pick an account and read the warning.
@@ -190,59 +194,20 @@ fn closing_page(message: &str, detail: &str) -> String {
 
 // ---- token storage ----
 
-/// Refresh tokens in the OS keychain — Keychain on macOS, Credential Manager on
-/// Windows, Secret Service on Linux. Never the SQLite file, which is readable
-/// by anything running as the user.
+/// Refresh tokens, in the OS keychain.
 pub struct TokenStore;
 
 impl TokenStore {
-    fn entry(email: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, email).context("opening the system keychain")
-    }
-
     pub fn save_refresh_token(email: &str, token: &str) -> Result<()> {
-        TokenStore::entry(email)?
-            .set_password(token)
-            .context("saving the refresh token to the keychain")
+        TOKENS.save(email, token)
     }
 
     pub fn refresh_token(email: &str) -> Result<Option<String>> {
-        match TokenStore::entry(email)?.get_password() {
-            Ok(t) => Ok(Some(t)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e).context("reading the refresh token from the keychain"),
-        }
+        TOKENS.load(email)
     }
 
     pub fn delete(email: &str) -> Result<()> {
-        match TokenStore::entry(email)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e).context("removing the refresh token from the keychain"),
-        }
-    }
-
-    /// Rewrites the entry from scratch, so the keychain's list of who may read
-    /// it names *this* build.
-    ///
-    /// macOS decides that list when an item is created and identifies the apps
-    /// on it by code signature, not by path. An entry written by an earlier,
-    /// differently-signed build therefore lists a stranger, and every read
-    /// prompts for the login password. Saving over it does not help: that is a
-    /// `SecItemUpdate`, which leaves the list alone. Only deleting the item and
-    /// adding it back replaces it — with the running app as the app that
-    /// created it.
-    ///
-    /// The read below is the last prompt the user should see; everything after
-    /// it is the app reading an entry it owns.
-    ///
-    /// Returns whether there was anything to rewrite.
-    pub fn reseat(email: &str) -> Result<bool> {
-        let Some(token) = TokenStore::refresh_token(email)? else {
-            return Ok(false);
-        };
-        TokenStore::delete(email)?;
-        TokenStore::save_refresh_token(email, &token)?;
-        Ok(true)
+        TOKENS.delete(email)
     }
 }
 
@@ -394,7 +359,10 @@ impl AuthClient {
 
     /// Trades the stored refresh token for a fresh access token.
     pub async fn refresh(&self, email: &str) -> Result<AccessToken> {
-        let refresh_token = TokenStore::refresh_token(email)?
+        let owner = email.to_string();
+        // The keychain may stop to ask the user.
+        let refresh_token = tokio::task::spawn_blocking(move || TokenStore::refresh_token(&owner))
+            .await??
             .ok_or_else(|| SignedOut(format!("The Google sign-in for {email} is gone. Sign in again.")))?;
 
         let res = self

@@ -7,6 +7,7 @@ pub mod db;
 pub mod filing;
 pub mod gmail;
 pub mod icloud;
+mod keychain;
 pub mod mail;
 pub mod model;
 pub mod sync;
