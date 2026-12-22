@@ -52,6 +52,8 @@ function lookupLabel(part: Part & { kind: 'lookup' }): string {
   const about = input.about?.trim().replace(/\.$/, '');
   switch (part.tool) {
     case 'find_emails':
+      // Claude sometimes says what it's after as a question: "What's in Receipts".
+      if (about && /^what/i.test(about)) return `${part.done ? 'Checked' : 'Checking'} ${about.charAt(0).toLowerCase()}${about.slice(1)}`;
       if (about) return `${part.done ? 'Searched for' : 'Searching for'} ${about}`;
       return part.done ? 'Searched your mail' : 'Searching your mail';
     case 'read_email':
@@ -88,7 +90,7 @@ function LookupLine({ part, onOpenEmail }: { part: Part & { kind: 'lookup' }; on
         disabled={emails.length === 0 && !part.error}
       >
         <Icon name={part.done ? (part.tool === 'read_email' ? 'mail-open' : part.tool === 'open_attachment' ? 'paperclip' : 'search') : 'refresh-cw'} size={13} className={part.done ? '' : 'spin'} />
-        <span>{lookupLabel(part)}</span>
+        <span className="ask-lookup-label" title={lookupLabel(part)}>{lookupLabel(part)}</span>
         {detail && <span className="ask-lookup-detail">{detail}</span>}
         {(emails.length > 0 || part.error) && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />}
       </button>

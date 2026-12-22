@@ -6,10 +6,19 @@ export const EmailLinks = createContext<((id: string) => void) | null>(null);
 function EmailLink({ id, children }: { id: string; children: ReactNode }) {
   const open = useContext(EmailLinks);
   if (!open) return <>{children}</>;
+  // Not a button: browsers lay those out as a box, so a long link would
+  // break out of its sentence instead of wrapping with it.
   return (
-    <button type="button" className="chat-email-link" onClick={() => open(id)} title="Open beside the chat">
+    <span
+      role="link"
+      tabIndex={0}
+      className="chat-email-link"
+      onClick={() => open(id)}
+      onKeyDown={(e) => e.key === 'Enter' && open(id)}
+      title="Open beside the chat"
+    >
       {children}
-    </button>
+    </span>
   );
 }
 

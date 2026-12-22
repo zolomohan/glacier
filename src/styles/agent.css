@@ -84,17 +84,6 @@
 .agent-thread { max-width: var(--column); margin: 0 auto; padding: 20px 0 24px; }
 .agent-composer { flex-shrink: 0; width: 100%; max-width: calc(var(--column) + 24px); margin: 0 auto; padding: 0 12px 12px; }
 
-/* Too narrow for three cards abreast: a short list instead. */
-@container agent (max-width: 560px) {
-  .example-cards { grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
-  .example { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--s-5); min-height: 0; padding: 11px 14px; }
-  .example svg { grid-row: 1 / 3; margin-top: 1px; }
-  .example strong { margin: 0; }
-  .example span { line-height: 16px; }
-  .apc-rows, .apc-letter, .apc-rule { margin-left: 16px; }
-  .ask-q-bubble { max-width: 90%; }
-}
-
 /* ------------------------------------------------------------ composer */
 .composer {
   display: flex;
@@ -209,3 +198,25 @@
 .apc-rule-label { display: inline-flex; align-items: center; gap: var(--s-2); margin-bottom: 4px; font-size: var(--text-xs); color: var(--ink-2); }
 .apc-actions { padding: 10px 12px; border-top: var(--hairline) solid var(--line); background: none; }
 .ask-pending-card.is-junk .apc-badge { background: var(--red-soft); color: var(--red); }
+
+/* ------------------------------------------------------------ narrower */
+/* Too narrow for three cards abreast: a short list instead. Last, so it
+   wins over the rules above. */
+@container agent (max-width: 560px) {
+  .example-cards { grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
+  .example { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--s-5); min-height: 0; padding: 11px 14px; }
+  .example svg { grid-row: 1 / 3; margin-top: 1px; }
+  .example strong { margin: 0; }
+  .example span { line-height: 16px; }
+  .apc-rows, .apc-letter, .apc-rule { margin-left: 16px; }
+  .ask-q-bubble { max-width: 90%; }
+}
+/* What sat beside a heading goes under it. */
+@container agent (max-width: 400px) {
+  .ask-pending-head { flex-wrap: wrap; }
+  .ask-pending-head > span:first-child { flex-basis: 100%; }
+  .ask-pending-all { margin-left: 0; }
+  .apc-head { flex-wrap: wrap; }
+  .apc-heading { flex-basis: calc(100% - 40px); }
+  .apc-said { margin-left: 40px; }
+}

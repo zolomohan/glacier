@@ -1032,7 +1032,7 @@ kbd {
 
 .ask-error {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--s-4);
   padding: var(--s-5) var(--s-6);
   border-radius: var(--r-md);
@@ -1072,6 +1072,8 @@ kbd {
 .chat-md strong { font-weight: 600; }
 .chat-md h4 { font-size: var(--text-md); font-weight: 600; margin-top: 14px; }
 .chat-md ul, .chat-md ol { padding-left: 20px; }
+.chat-md ul { list-style: disc; }
+.chat-md ol { list-style: decimal; }
 .chat-md li + li { margin-top: 3px; }
 .chat-md code {
   padding: 1px 5px;
@@ -1111,10 +1113,13 @@ kbd {
 .chat-table tr + tr td { border-top: 1px solid var(--line-soft); }
 
 .ask-lookup { font-size: var(--text-sm); }
+/* Always one line: a long search is cut short, never its count. */
 .ask-lookup-line {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
+  width: fit-content;
+  max-width: calc(100% + 6px);
   padding: 3px 8px 3px 6px;
   margin-left: -6px;
   border: none;
@@ -1123,11 +1128,15 @@ kbd {
   color: var(--ink-3);
   font: inherit;
   font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
+.ask-lookup-line svg { flex-shrink: 0; }
+.ask-lookup-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ask-lookup-line:hover:not(:disabled) { background: var(--surface-inset); color: var(--ink-2); }
 .ask-lookup-line:disabled { cursor: default; }
-.ask-lookup-detail { color: var(--ink-4); }
+.ask-lookup-detail { flex-shrink: 0; color: var(--ink-4); }
 .ask-lookup.is-error .ask-lookup-line { color: var(--red); }
 .ask-lookup-body {
   margin: 4px 0 2px 26px;
@@ -1142,7 +1151,7 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.ask-lookup-body p { margin: 6px 0 0; color: var(--red); }
+.ask-lookup-body p { margin: 6px 0 0; color: var(--red); overflow-wrap: anywhere; }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -1155,7 +1164,8 @@ kbd {
   font-size: 13px;
   line-height: 1.4;
 }
-.ask-change svg { flex-shrink: 0; margin-top: 2px; }
+.ask-change svg, .ask-error svg { flex-shrink: 0; margin-top: 2px; }
+.ask-change span, .ask-error span { min-width: 0; overflow-wrap: anywhere; }
 .ask-change strong { font-weight: 600; }
 .ask-change em { font-style: normal; opacity: 0.85; }
 .ask-change.is-applied { background: var(--green-soft); color: var(--green); }
@@ -1199,7 +1209,7 @@ kbd {
 }
 .ask-pending-head > span:first-child { display: flex; flex-direction: column; gap: 1px; }
 .ask-pending-head small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
-.ask-pending-all { margin-left: auto; display: flex; gap: 6px; }
+.ask-pending-all { margin-left: auto; display: flex; flex-shrink: 0; gap: 6px; }
 
 /* One card per change, each with its own answer at the bottom. */
 .ask-pending-card {
@@ -1237,7 +1247,7 @@ kbd {
   background: var(--apc-soft);
   color: var(--apc);
 }
-.apc-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.apc-heading { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .apc-kind {
   font-size: 11px;
   font-weight: 500;
