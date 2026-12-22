@@ -84,6 +84,9 @@ interface State {
   decisions: Record<string, boolean>;
   error: string | null;
   returned: string | null;
+  /** What's typed and not sent, so it follows the chat between the page and
+   *  the docked panel. */
+  draft: string;
 }
 
 type LookupPart = Part & { kind: 'lookup' };
@@ -149,6 +152,7 @@ let state: State = {
   decisions: {},
   error: null,
   returned: null,
+  draft: '',
 };
 const subscribers = new Set<() => void>();
 function set(next: Partial<State>) {
@@ -416,6 +420,10 @@ export function newChat() {
     error: null,
     returned: null,
   });
+}
+
+export function setDraft(draft: string) {
+  set({ draft });
 }
 
 /** Puts words in the composer, for the user to send or change. */

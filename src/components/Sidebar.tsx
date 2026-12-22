@@ -1,43 +1,21 @@
-import { useEffect, useRef } from 'react';
-import { motion } from 'motion/react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon';
-import { press, spring } from '../lib/motion';
+import { CardArt } from './Mark';
+import { MenuList, Popover } from './Popover';
 import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
 
-/** Where the app is: the chat, a mail screen, a folder by id, or Settings. */
-export type Route = 'chat' | 'important' | 'other' | 'promotions' | 'archive' | 'sent' | 'settings' | `folder:${number}`;
+/** Where the app is: the agent's page, a mail screen, search, or a folder by id. */
+export type Route = 'chat' | 'search' | 'important' | 'other' | 'promotions' | 'archive' | 'sent' | `folder:${number}`;
 
 export const folderRoute = (id: number): Route => `folder:${id}`;
 export const folderOf = (route: Route): number | null =>
   route.startsWith('folder:') ? Number(route.slice(7)) : null;
 
-interface Item {
-  id: Route;
-  label: string;
-  icon: string;
-  count?: number;
-  /** Claude keeps this one filled. */
-  smart?: boolean;
-}
-
-function NavItem({ item, active, onNavigate }: { item: Item; active: boolean; onNavigate: (r: Route) => void }) {
-  return (
-    <button className={`nav-item ${active ? 'is-active' : ''}`} onClick={() => onNavigate(item.id)} title={item.label}>
-      {active && <motion.span layoutId="nav-pill" className="nav-pill" transition={spring} />}
-      <span className="nav-content">
-        <Icon name={item.icon} size={17} />
-        <span className="side-label">{item.label}</span>
-        {item.smart && <Icon name="sparkles" size={12} className="nav-smart" />}
-        {!!item.count && <span className="nav-count">{item.count > 999 ? '999+' : item.count}</span>}
-      </span>
-    </button>
-  );
-}
+const CARD_KEY = 'glacier.card.hidden';
 
 /**
- * The column down the left, cut the way Flow's is: the chat at the top as
- * the way in, then the mail Claude has sorted, the folders it keeps, and
- * Junk by section.
+ * The column down the left: the account, then the mail Claude has sorted
+ * and the agent, the folders it keeps, and Junk by section.
  */
 export function Sidebar({
   route,
@@ -51,11 +29,13 @@ export function Sidebar({
   onSync,
   theme,
   onToggleTheme,
+  onOpenSettings,
+  onMakeFolder,
 }: {
   route: Route;
   onNavigate: (route: Route) => void;
   onNewChat: () => void;
-  account: AccountInfo | null;
+  account: AccountInfo;
   counts: Counts | null;
   folders: Folder[];
   rules: SmartRule[];
@@ -63,129 +43,195 @@ export function Sidebar({
   onSync: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  onOpenSettings: () => void;
+  onMakeFolder: () => void;
 }) {
   const smart = new Set(rules.map((r) => r.folderId));
   const own = folders.filter((f) => !f.name.startsWith(JUNK_PREFIX) && f.name !== 'Junk');
   const junk = folders.filter((f) => f.name.startsWith(JUNK_PREFIX));
-  const name = account?.display_name || account?.email || 'Glacier';
-  const initial = name.trim().charAt(0).toUpperCase() || 'G';
-
-  const mail: Item[] = [
-    { id: 'important', label: 'Important', icon: 'inbox', count: counts?.important_unread },
-    { id: 'other', label: 'Other', icon: 'mail', count: counts?.other_unread },
-    { id: 'promotions', label: 'Promotions', icon: 'megaphone' },
-    { id: 'archive', label: 'Archive', icon: 'archive' },
-    { id: 'sent', label: 'Sent', icon: 'send' },
-  ];
-
-  // The list fades at whichever edge it runs past, as Flow's does.
-  const scroller = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const measure = () => {
-      el.style.setProperty('--fade-top', el.scrollTop > 2 ? '1' : '0');
-      el.style.setProperty('--fade-bottom', el.scrollHeight - el.clientHeight - el.scrollTop > 2 ? '1' : '0');
-    };
-    measure();
-    el.addEventListener('scroll', measure, { passive: true });
-    const watch = new ResizeObserver(measure);
-    watch.observe(el);
-    return () => {
-      el.removeEventListener('scroll', measure);
-      watch.disconnect();
-    };
-  }, []);
+  const item = (id: Route, label: string, icon: string, count?: number, tip?: string) => (
+    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} active={route === id} onClick={() => onNavigate(id)} />
+  );
+  const filled = (f: Folder) => (smart.has(f.id) ? 'Claude keeps this filled' : undefined);
 
   return (
-    <aside className="sidebar">
-      <div className="titlebar-drag" data-tauri-drag-region />
+    <aside className="sidebar" aria-label="Sidebar">
+      <header className="side-head" data-tauri-drag-region>
+        <AccountMenu
+          account={account}
+          syncing={syncing}
+          onSync={onSync}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          onOpenSettings={onOpenSettings}
+        />
+        <button className={`round is-md ${route === 'search' ? 'is-open' : ''}`} onClick={() => onNavigate('search')} aria-label="Search" data-tip="Search your mail" data-tip-key="/">
+          <Icon name="search" size={14} strokeWidth={2.2} />
+        </button>
+        <button className="round is-md is-raised" onClick={onNewChat} aria-label="New chat" data-tip="New chat" data-tip-key="⌘K">
+          <Icon name="square-pen" size={14} strokeWidth={2.2} />
+        </button>
+      </header>
 
-      <div className="brand">
-        <span className="brand-mark" aria-hidden>
-          {initial}
-        </span>
-        <div className="brand-text">
-          <strong title={account?.email}>{name}</strong>
-          <button className="brand-sync" onClick={onSync} disabled={syncing} title="Check for new mail">
-            <Icon name="refresh-cw" size={11} className={syncing ? 'spin' : ''} />
-            {syncing ? 'Checking mail…' : account?.display_name ? account.email : 'Up to date'}
-          </button>
-        </div>
-      </div>
-
-      <motion.button whileTap={press} transition={spring} className="side-add" onClick={onNewChat}>
-        <Icon name="sparkles" size={17} strokeWidth={2.2} />
-        <span className="side-label">Ask Claude</span>
-        <span className="side-kbd side-kbd-dark">
-          <kbd>⌘</kbd>
-          <kbd>K</kbd>
-        </span>
-      </motion.button>
-
-      <div className="side-scroll" ref={scroller}>
-        <nav className="nav">
-          <NavItem item={{ id: 'chat', label: 'Chat', icon: 'messages-square' }} active={route === 'chat'} onNavigate={onNavigate} />
-        </nav>
-
-        <p className="nav-group-label">Mail</p>
+      <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
-          {mail.map((item) => (
-            <NavItem key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} />
-          ))}
+          {item('important', 'Important', 'inbox', counts?.important_unread)}
+          {item('other', 'Other', 'mail', counts?.other_unread)}
+          {item('promotions', 'Promotions', 'megaphone')}
+          {item('archive', 'Archive', 'archive')}
+          {item('sent', 'Sent', 'send')}
+          {item('chat', 'Agent', 'mouse-pointer-2')}
         </nav>
 
-        <p className="nav-group-label">Folders</p>
-        <nav className="nav" aria-label="Folders">
-          {own.map((f) => (
-            <NavItem
-              key={f.id}
-              item={{ id: folderRoute(f.id), label: f.name, icon: 'folder', count: f.unread_count, smart: smart.has(f.id) }}
-              active={route === folderRoute(f.id)}
-              onNavigate={onNavigate}
-            />
-          ))}
-          {own.length === 0 && <p className="nav-hint">Ask Claude to make one: “a folder for my flights”.</p>}
-        </nav>
+        <NavGroup label="Folders" storageKey="folders">
+          {own.map((f) => item(folderRoute(f.id), f.name, 'folder', f.unread_count, filled(f)))}
+          <NavItem label="New folder" icon="plus" onClick={onMakeFolder} tip="Ask Claude to make one" />
+        </NavGroup>
 
-        <p className="nav-group-label">Junk</p>
-        <nav className="nav" aria-label="Junk">
-          {junk.map((f) => (
-            <NavItem
-              key={f.id}
-              item={{ id: folderRoute(f.id), label: f.name.slice(JUNK_PREFIX.length), icon: 'ban', count: undefined, smart: smart.has(f.id) }}
-              active={route === folderRoute(f.id)}
-              onNavigate={onNavigate}
-            />
-          ))}
-          {junk.length === 0 && <p className="nav-hint">Open an email and pick “Discard emails like this”.</p>}
-        </nav>
+        {junk.length > 0 && (
+          <NavGroup label="Junk" storageKey="junk">
+            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, filled(f)))}
+          </NavGroup>
+        )}
       </div>
 
-      <div className="side-foot">
-        <button className={`nav-item ${route === 'settings' ? 'is-active' : ''}`} onClick={() => onNavigate('settings')}>
-          {route === 'settings' && <motion.span layoutId="nav-pill" className="nav-pill" transition={spring} />}
-          <span className="nav-content">
-            <Icon name="settings" size={17} />
-            <span className="side-label">Settings</span>
-          </span>
-        </button>
-        <button
-          className="theme-toggle"
-          onClick={onToggleTheme}
-          aria-label="Toggle theme"
-          title={theme === 'light' ? 'Switch to dark' : 'Switch to light'}
-        >
-          <motion.span
-            key={theme}
-            initial={{ rotate: -70, opacity: 0, scale: 0.7 }}
-            animate={{ rotate: 0, opacity: 1, scale: 1 }}
-            transition={spring}
-          >
-            <Icon name={theme === 'light' ? 'moon' : 'sun'} size={16} />
-          </motion.span>
-        </button>
-      </div>
+      <SideCard onOpen={onMakeFolder} />
     </aside>
+  );
+}
+
+function NavItem({
+  label,
+  icon,
+  count,
+  tip,
+  active = false,
+  onClick,
+}: {
+  label: string;
+  icon: string;
+  count?: number;
+  tip?: string;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button className={`nav-item ${active ? 'is-active' : ''}`} aria-current={active ? 'page' : undefined} data-tip={tip} onClick={onClick}>
+      <Icon name={icon} size={14} strokeWidth={2.2} />
+      <span className="nav-label">{label}</span>
+      {!!count && <span className="nav-count">{count > 999 ? '999+' : count}</span>}
+    </button>
+  );
+}
+
+/** A run of the sidebar that folds away under its name, and stays folded. */
+function NavGroup({ label, storageKey, children }: { label: string; storageKey: string; children: ReactNode }) {
+  const key = `glacier.nav.${storageKey}`;
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) !== 'closed';
+    } catch {
+      return true;
+    }
+  });
+  const toggle = () => {
+    setOpen(!open);
+    try {
+      localStorage.setItem(key, open ? 'closed' : 'open');
+    } catch {
+      /* this visit only */
+    }
+  };
+  return (
+    <section className={`nav-group ${open ? '' : 'is-closed'}`}>
+      <button className="nav-group-label" onClick={toggle} aria-expanded={open}>
+        {label}
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+          <path d="M5.2 6.6c-.3-.4 0-.9.4-.9h4.8c.5 0 .7.5.4.9L8.4 9.9a.5.5 0 0 1-.8 0z" />
+        </svg>
+      </button>
+      {/* 0fr to 1fr: the only height CSS can animate to without measuring. */}
+      <div className="nav-fold">
+        <nav className="nav" aria-label={label} inert={!open}>
+          {children}
+        </nav>
+      </div>
+    </section>
+  );
+}
+
+function AccountMenu({
+  account,
+  syncing,
+  onSync,
+  theme,
+  onToggleTheme,
+  onOpenSettings,
+}: {
+  account: AccountInfo;
+  syncing: boolean;
+  onSync: () => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  onOpenSettings: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const name = account.display_name || account.email;
+  return (
+    <>
+      <button ref={button} className={`account ${open ? 'is-open' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title={account.email}>
+        <span className="account-mark" aria-hidden>
+          {name.trim().slice(0, 2).toUpperCase()}
+        </span>
+        <span className="account-name">{name}</span>
+        <Icon name={syncing ? 'refresh-cw' : 'chevron-down'} size={10} strokeWidth={3} className={syncing ? 'spin' : ''} />
+      </button>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={button} width={230} label="Account menu">
+        <MenuList
+          onDone={() => setOpen(false)}
+          entries={[
+            { id: 'settings', label: 'Settings…', keys: ['⌘', ','], run: onOpenSettings },
+            { id: 'sync', label: syncing ? 'Checking mail…' : 'Check for new mail', separated: true, run: onSync },
+            { id: 'theme', label: theme === 'dark' ? 'Use light theme' : 'Use dark theme', run: onToggleTheme },
+          ]}
+        />
+      </Popover>
+    </>
+  );
+}
+
+/** One thing worth knowing about, until it's put away. */
+function SideCard({ onOpen }: { onOpen: () => void }) {
+  const [shown, setShown] = useState(() => {
+    try {
+      return localStorage.getItem(CARD_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+  if (!shown) return null;
+  return (
+    <div className="side-card">
+      <button className="side-card-open" onClick={onOpen}>
+        <CardArt />
+        <strong>What's new in Glacier</strong>
+        <span>Folders that Claude keeps filled for you</span>
+      </button>
+      <button
+        className="round side-card-close"
+        aria-label="Dismiss"
+        onClick={() => {
+          setShown(false);
+          try {
+            localStorage.setItem(CARD_KEY, '1');
+          } catch {
+            /* this visit only */
+          }
+        }}
+      >
+        <Icon name="x" size={14} strokeWidth={2.2} />
+      </button>
+    </div>
   );
 }

@@ -1,451 +1,223 @@
 /* ------------------------------------------------------------------
-   flow design tokens.
-   Palette, type scale and motion lifted from fold.money's stylesheet:
-   the #20294C navy, the #F0F1F5 page grey, the soft navy-tinted card
-   shadow and the 0.4/0/0.2/1 easing they lean on everywhere.
+   Glacier's design tokens.
+
+   Measured off Linear's agent page: near-black grounds with a breath of
+   blue in them (hue 272), hairlines at half a pixel, Inter at 12 and 13,
+   and one violet for whatever is chosen. Colours are written in lch()
+   because that is how the steps between them were picked.
+
+   Dark is the design; light is the same steps turned over.
    ------------------------------------------------------------------ */
 
 @font-face {
-  font-family: 'Caveat';
-  src: url('/fonts/Caveat-700.woff2') format('woff2');
-  font-weight: 700;
-  font-display: block;
+  font-family: 'Inter Variable';
+  src: url('/fonts/inter-latin-ext-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 @font-face {
-  font-family: 'General Sans';
-  src: url('/fonts/GeneralSans-400.woff2') format('woff2');
-  font-weight: 400;
+  font-family: 'Inter Variable';
+  src: url('/fonts/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
   font-display: swap;
-}
-@font-face {
-  font-family: 'General Sans';
-  src: url('/fonts/GeneralSans-500.woff2') format('woff2');
-  font-weight: 500;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'General Sans';
-  src: url('/fonts/GeneralSans-600.woff2') format('woff2');
-  font-weight: 600;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'General Sans';
-  src: url('/fonts/GeneralSans-700.woff2') format('woff2');
-  font-weight: 700;
-  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2190-2199, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
 :root {
-  /* The curve the iOS keyboard moves on, near enough. */
-  --kb-ease: cubic-bezier(0.38, 0.7, 0.125, 1);
-  color-scheme: light;
+  /* ---- type */
+  --font: 'Inter Variable', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'Helvetica Neue', sans-serif;
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --weight-normal: 450;
+  --weight-medium: 500;
+  --weight-strong: 550;
+  --tight: -0.01em;
 
-  /* Surfaces */
-  --bg: #f0f1f5;
-  --bg-deep: #e6e7ee;
-  /* The paper's grain, brought over from drivea: a 200px tile of
-     single-pixel specks laid over the ground so it reads as paper rather
-     than as a flat fill. Two tiles — dark specks for a light ground, light
-     ones for a dark — and `--grain` is whichever the theme's ground takes.
-     A ground is written `var(--grain) var(--bg)`; cards and sheets stay
-     flat, so the texture is what they are lifted off. */
-  --grain-paper: url('/textures/grain.png');
-  --grain-band: url('/textures/grain-light.png');
-  --grain: var(--grain-paper);
+  /* ---- space: steps of 4, with 2, 6 and 10 for inside controls */
+  --s-1: 2px;
+  --s-2: 4px;
+  --s-3: 6px;
+  --s-4: 8px;
+  --s-5: 10px;
+  --s-6: 12px;
+  --s-7: 16px;
+  --s-8: 24px;
+  --s-9: 32px;
+  --s-10: 40px;
 
-  --surface: #ffffff;
-  --surface-2: #fafafb;
-  --surface-3: #f4f5f9;
-  --surface-inset: #f0f1f5;
+  /* ---- radii */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 12px;
+  --r-2xl: 14px;
+  --r-full: 9999px;
 
-  /* Ink */
-  --ink: #20294c;
-  --ink-2: #676b89;
-  --ink-3: #979db5;
-  --ink-4: #b9bdd0;
-  --ink-on-dark: #f0f1f5;
+  /* ---- control heights */
+  --control-sm: 24px;
+  --control-md: 28px;
+  --control-lg: 32px;
 
-  /* Solid surfaces (primary buttons, toasts) — these must invert with the
-     theme, which `--ink` cannot do on its own since it is also the text ink. */
-  --solid: #20294c;
-  --on-solid: #f0f1f5;
-  --brand-bg: #20294c;
+  /* ---- layout */
+  --sidebar-w: 244px;
+  --drawer-w: 330px;
+  --header-h: 44px;
+  --footer-h: 36px;
+  --column: 712px;
+  --list-w: 400px;
+  --dock-w: 400px;
+  --dock-h: 600px;
+  --titlebar-h: 38px;
+  /* Breakpoints, which media queries can't read from here:
+     880px the sidebar becomes a drawer, 640px the footer goes. */
 
-  /* Lines */
-  --line: #dddfe9;
-  --line-soft: #e9eaf1;
-  --line-strong: #c7cbdb;
-
-  /* The investment sleeves' card colours, the same in every theme: the
-     dark theme's muted pastels, which read well taken deep on a hero. */
-  --sleeve-fund: #a78bfa;
-  --sleeve-gold: #f0b429;
-  --sleeve-deposit: #3b9dfb;
-
-  /* Accents */
-  --blue: #118ae4;
-  --blue-bright: #3b9dfb;
-  --blue-soft: #e7f2fd;
-  --green: #17a34a;
-  --green-bright: #42c251;
-  --green-soft: #e6f7ea;
-  --red: #e0433d;
-  --red-soft: #fdecec;
-  --amber: #d98a00;
-  --amber-soft: #fdf3e0;
-  --violet: #7c3aed;
-  --violet-soft: #f2ecfe;
-
-  /* Semantic money colours */
-  --income: var(--green);
-  --income-soft: var(--green-soft);
-  --expense: var(--ink);
-  --transfer: var(--blue);
-  --transfer-soft: var(--blue-soft);
-
-  /* Elevation — Fold's signature navy-tinted lift */
-  --shadow-xs: 0 1px 2px rgba(32, 41, 76, 0.06);
-  --shadow-sm: 0 2px 6px rgba(32, 41, 76, 0.06);
-  --shadow-md: 0 9px 25px rgba(32, 41, 76, 0.12);
-  --shadow-lg: 0 24px 60px rgba(32, 41, 76, 0.18);
-  --shadow-pop: 0 32px 80px rgba(32, 41, 76, 0.24);
-  --ring: 0 0 0 3px rgba(17, 138, 228, 0.18);
-
-  /* Radii */
-  --r-xs: 6px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 20px;
-  --r-2xl: 24px;
-  --r-3xl: 32px;
-  --r-full: 999px;
-
-  /* Type */
-  --font: 'General Sans', ui-sans-serif, system-ui, -apple-system,
-    BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --tight: -0.03em;
-  --wide: 0.04em;
-
-  /* Motion */
-  --ease: cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-out: cubic-bezier(0.06, 0.94, 0.67, 1.01);
-  --fast: 130ms;
-  --base: 180ms;
+  /* ---- motion */
+  --ease: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --fast: 150ms;
+  --base: 200ms;
   --slow: 300ms;
 
-  --sidebar-w: 244px;
-  --titlebar-h: 38px;
+  --hairline: 0.5px;
 }
 
-/* ------------------------------------------------------------------
-   The dark themes. What they share — the accents, the money colours, the
-   depth of the shadows — sits here; each one below says only how dark it
-   is and what colour that dark is.
-   ------------------------------------------------------------------ */
-:root[data-theme='midnight'],
-:root[data-theme='graphite'],
-:root[data-theme='black'] {
+/* -------------------------------------------------------------- light */
+:root {
+  color-scheme: light;
+
+  --bg: lch(96.6 0.4 272);
+  --panel: lch(99.2 0.2 272);
+  --panel-end: lch(98 0.3 272);
+  --surface: lch(100 0 272);
+  --surface-2: lch(97.4 0.4 272);
+  --surface-3: lch(92.6 0.7 272);
+  --surface-inset: lch(95.6 0.5 272);
+  --raised: lch(100 0 272);
+  --raised-active: lch(91.5 0.8 272);
+  --row-hover: lch(94.4 0.6 272);
+
+  --menu: lch(100 0 272);
+  --menu-line: lch(86 1 272);
+  --menu-sep: lch(92 0.8 272);
+  --menu-active: lch(95 0.6 272);
+
+  --dock: lch(98.4 0.3 272);
+  --dock-top: lch(95.4 0.4 272);
+  --dock-field: lch(100 0 272);
+  --modal: lch(98.6 0.3 272);
+  --modal-nav: lch(96.4 0.4 272);
+  --modal-card: lch(100 0 272);
+  --field: lch(95 0.6 272);
+
+  --ink-strong: lch(8 0.4 272);
+  --ink: lch(17 1.2 272);
+  --ink-2: lch(41 1.4 272);
+  --ink-3: lch(46 1.4 272);
+  --ink-4: lch(62 1.4 272);
+  --ink-on-dark: lch(100 0 272);
+
+  --line-soft: lch(91.5 0.8 272);
+  --line: lch(88 1 272);
+  --line-strong: lch(80 1.2 272);
+  --pill-line: lch(0 0 0 / 0.1);
+  --watermark: lch(0 0 0 / 0.13);
+  --scrim: lch(20 1 272 / 0.35);
+
+  --shadow-low: lch(0 0 0 / 0.06) 0 0.5px 1px 1px;
+  --shadow-pop: lch(0 0 0 / 0.06) 0 3px 8px 0, lch(0 0 0 / 0.05) 0 2px 5px 0, lch(0 0 0 / 0.05) 0 1px 1px 0;
+
+  --green: lch(46 50 150);
+  --green-soft: lch(95 8 150);
+  --red: lch(49 66 28);
+  --red-soft: lch(95 7 28);
+  --amber: lch(58 62 72);
+  --amber-soft: lch(96 10 80);
+}
+
+/* --------------------------------------------------------------- dark */
+:root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* The lighter specks, as on drivea.co.uk's dark band. */
-  --grain: var(--grain-band);
+  --bg: lch(2.595 0.4 272);
+  --panel: lch(5.52 0.4 272);
+  --panel-end: lch(2.595 0.4 272);
+  --surface: lch(7.32 0.85 272);
+  --surface-2: lch(9.345 0.85 272);
+  --surface-3: lch(13.845 1.3 272);
+  --surface-inset: lch(9.345 0.85 272);
+  --raised: lch(10.149 0.689 272);
+  --raised-active: lch(16.706 0.979 272);
+  --row-hover: lch(8.445 1.3 272);
 
-  --ink-on-dark: #eef0f7;
+  --menu: lch(12.72 0.85 272);
+  --menu-line: lch(25.68 1.93 272);
+  --menu-sep: lch(20.28 1.93 272);
+  --menu-active: lch(20.82 1.3 272);
 
-  --blue: #3b9dfb;
-  --blue-bright: #5cb0ff;
-  --green: #42c251;
-  --green-bright: #93ea62;
-  --red: #ff6b62;
-  --amber: #f0b429;
-  --violet: #a78bfa;
+  --dock: lch(9.232 0.85 272);
+  --dock-top: lch(6.307 0.85 272);
+  --dock-field: lch(12.72 0.85 272);
+  --modal: lch(9.232 0.85 272);
+  --modal-nav: lch(7.8 0.85 272);
+  --modal-card: lch(12.945 1.3 272);
+  --field: lch(17.574 1.589 272);
 
-  --expense: var(--ink);
+  --ink-strong: lch(100 0 272);
+  --ink: lch(90.451 1.2 272);
+  --ink-2: lch(61.803 1.2 272);
+  --ink-3: lch(61.803 1.2 272);
+  --ink-4: lch(39.452 1.425 272);
+  --ink-on-dark: lch(100 0 272);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
-  --shadow-md: 0 9px 25px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
-  --shadow-pop: 0 32px 80px rgba(0, 0, 0, 0.65);
-  --ring: 0 0 0 3px rgba(59, 157, 251, 0.25);
+  --line-soft: lch(13.08 1.48 272);
+  --line: lch(18.48 1.48 272);
+  --line-strong: lch(27.12 1.48 272);
+  --pill-line: lch(100 0 0 / 0.137);
+  --watermark: lch(100 0 0 / 0.1);
+  --scrim: lch(0 0 0 / 0.5);
+
+  --shadow-low: lch(0 0 0 / 0.3) 0 0.5px 1px 1px;
+  --shadow-pop: lch(0 0 0 / 0.125) 0 3px 8px 0, lch(0 0 0 / 0.125) 0 2px 5px 0, lch(0 0 0 / 0.125) 0 1px 1px 0;
+
+  --green: lch(68 50 150);
+  --green-soft: lch(13 12 150);
+  --red: lch(62 60 28);
+  --red-soft: lch(14 16 28);
+  --amber: lch(76 62 76);
+  --amber-soft: lch(14 13 76);
 }
 
-/* Midnight — the navy the light theme is drawn in, after dark. */
-:root[data-theme='midnight'] {
-  --bg: #0d1122;
-  --bg-deep: #080b16;
-  --surface: #161b31;
-  --surface-2: #1a2039;
-  --surface-3: #202744;
-  --surface-inset: #10152a;
+/* ------------------------------------------------- shared by both */
+:root {
+  --accent: lch(47.918 59.303 288.421);
+  --on-accent: lch(100 5 288.421);
 
-  --ink: #eef0f7;
-  --ink-2: #9aa1c0;
-  --ink-3: #737b9e;
-  --ink-4: #4d5578;
-
-  --solid: #eef0f7;
-  --on-solid: #10152a;
-  --brand-bg: #252d52;
-
-  --line: #262d4c;
-  --line-soft: #1f2542;
-  --line-strong: #333c63;
-
-  --blue-soft: #14264a;
-  --green-soft: #123222;
-  --red-soft: #3a1d20;
-  --amber-soft: #3a2d12;
-  --violet-soft: #241c46;
-}
-
-/* Graphite — a very dark neutral grey, no colour in the surfaces at all. */
-:root[data-theme='graphite'] {
-  --bg: #131315;
-  --bg-deep: #0c0c0e;
-  --surface: #1c1c1f;
-  --surface-2: #212125;
-  --surface-3: #2a2a2f;
-  --surface-inset: #161618;
-
-  --ink: #f2f2f4;
-  --ink-2: #a5a5ad;
-  --ink-3: #7c7c85;
-  --ink-4: #55555d;
-
-  --solid: #f2f2f4;
-  --on-solid: #161618;
-  --brand-bg: #2b2b31;
-
-  --line: #2c2c31;
-  --line-soft: #232327;
-  --line-strong: #3c3c43;
-
-  /* The tinted backs of chips and pills, dimmed until they are grey with
-     only enough of the accent left to name it. */
-  --blue-soft: #17222f;
-  --green-soft: #16261c;
-  --red-soft: #2e1c1c;
-  --amber-soft: #2e2617;
-  --violet-soft: #241f33;
-}
-
-/* Pitch black — a true black ground, for a screen that can switch pixels off. */
-:root[data-theme='black'] {
-  --bg: #000000;
-  --bg-deep: #000000;
-  --surface: #0a0a0a;
-  --surface-2: #101010;
-  --surface-3: #181818;
-  --surface-inset: #050505;
-
-  --ink: #f5f5f5;
-  --ink-2: #a1a1a1;
-  --ink-3: #777777;
-  --ink-4: #4f4f4f;
-
-  --solid: #f5f5f5;
-  --on-solid: #000000;
-  --brand-bg: #161616;
-
-  --line: #222222;
-  --line-soft: #191919;
-  --line-strong: #343434;
-
-  --blue-soft: #0d1b2b;
-  --green-soft: #0c2015;
-  --red-soft: #2a1212;
-  --amber-soft: #291f0c;
-  --violet-soft: #1b1430;
-
-  /* Shadows do nothing against black; the lines carry the elevation. */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.6);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.65);
-  --shadow-md: 0 9px 25px rgba(0, 0, 0, 0.75);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.8);
-  --shadow-pop: 0 32px 80px rgba(0, 0, 0, 0.85);
-}
-
-/* Printed, every ground is flat. */
-@media print {
-  :root { --grain-paper: none; --grain-band: none; }
-}
-
-/* ==================================================================
-   Display — what Settings sets on this device (`lib/display.ts`).
-   Each choice is an attribute on the root; these blocks are all the
-   drawing it needs. They come after the themes so they win over them.
-   ================================================================== */
-
-@font-face {
-  font-family: 'Atkinson Hyperlegible Next';
-  src: url('/fonts/AtkinsonHyperlegibleNext-400.woff2') format('woff2');
-  font-weight: 400;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Atkinson Hyperlegible Next';
-  src: url('/fonts/AtkinsonHyperlegibleNext-500.woff2') format('woff2');
-  font-weight: 500;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Atkinson Hyperlegible Next';
-  src: url('/fonts/AtkinsonHyperlegibleNext-600.woff2') format('woff2');
-  font-weight: 600;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Atkinson Hyperlegible Next';
-  src: url('/fonts/AtkinsonHyperlegibleNext-700.woff2') format('woff2');
-  font-weight: 700;
-  font-display: swap;
-}
-
-/* ------------------------------------------------------------ accent
-
-   The colour of "the thing that is chosen": a selected tab, a focused
-   field, a link, a progress bar. It is `--blue` everywhere in the
-   stylesheets, so the accent is a new `--blue`. Transfers are blue for
-   what they are rather than because blue is the accent, so they keep
-   theirs. Each accent has a light-side value deep enough to be text on
-   white and paper, and a lifted dark-side one that reads on the darks. */
-:root[data-accent] {
-  --blue: var(--accent-l);
-  --blue-bright: var(--accent-lb);
-  --blue-soft: color-mix(in srgb, var(--accent-l) 11%, var(--surface));
-  --ring: 0 0 0 3px color-mix(in srgb, var(--accent-l) 20%, transparent);
-  --transfer: #118ae4;
-  --transfer-soft: #e7f2fd;
-}
-:root[data-mode='dark'][data-accent] {
-  --blue: var(--accent-d);
-  --blue-bright: var(--accent-db);
-  --blue-soft: color-mix(in srgb, var(--accent-d) 18%, var(--surface));
-  --ring: 0 0 0 3px color-mix(in srgb, var(--accent-d) 28%, transparent);
-  --transfer: #3b9dfb;
-  --transfer-soft: color-mix(in srgb, #3b9dfb 18%, var(--surface));
-}
-:root[data-accent='navy'] {
-  --accent-l: #20294c; --accent-lb: #3a4a80;
-  --accent-d: #9aa8e0; --accent-db: #b7c2ee;
-}
-:root[data-accent='green'] {
-  --accent-l: #0d7a2c; --accent-lb: #1a9a40;
-  --accent-d: #42c251; --accent-db: #93ea62;
-}
-:root[data-accent='teal'] {
-  --accent-l: #0c766b; --accent-lb: #169486;
-  --accent-d: #2dd4bf; --accent-db: #5eead4;
-}
-:root[data-accent='violet'] {
-  --accent-l: #7c3aed; --accent-lb: #8f55f2;
-  --accent-d: #a78bfa; --accent-db: #c4b5fd;
-}
-:root[data-accent='rose'] {
-  --accent-l: #cf1a6c; --accent-lb: #e0348a;
-  --accent-d: #f472b6; --accent-db: #f9a8d4;
-}
-:root[data-accent='amber'] {
-  --accent-l: #b25e00; --accent-lb: #d97706;
-  --accent-d: #f0b429; --accent-db: #fcd34d;
-}
-
-/* ------------------------------------------------------------ grain off */
-:root[data-grain='off'] {
-  --grain-paper: none;
-  --grain-band: none;
-}
-
-/* ------------------------------------------------------------ typeface */
-:root[data-font='atkinson'] {
-  --font: 'Atkinson Hyperlegible Next', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  /* Drawn to be told apart; squeezing the letters undoes that. */
-  --tight: 0em;
-}
-:root[data-font='system'] {
-  --font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --tight: -0.02em;
-}
-
-/* ------------------------------------------------------------ more contrast
-
-   The secondary inks close up on the ink and the lines firm up; nothing
-   changes colour, only strength. One block per side. */
-:root[data-contrast='more'] {
-  --ink-2: #3c4262;
-  --ink-3: #5a6080;
-  --ink-4: #868ba5;
-  --line: #b6bacd;
-  --line-soft: #ccd0de;
-  --line-strong: #959ab3;
-  --ring: 0 0 0 3px color-mix(in srgb, var(--blue) 45%, transparent);
-}
-:root[data-mode='dark'][data-contrast='more'] {
-  --ink-2: #d9dbe5;
-  --ink-3: #b6b9c8;
-  --ink-4: #8a8ea2;
-  --line: #4b5066;
-  --line-soft: #3b3f52;
-  --line-strong: #6a7089;
-}
-
-/* ------------------------------------------------------------ colour-blind safe
-
-   Money in is green and money out is red, and for about one man in
-   twelve those are the same colour. Here they are blue and orange,
-   which the red-green kinds tell apart, set a step apart in lightness
-   too. Transfers, blue already, move to violet so blue means one thing. */
-:root[data-vision='safe'] {
-  --green: #1a5fd0;
-  --green-bright: #3b82f6;
-  --green-soft: #e6eefc;
-  --red: #c2410c;
-  --red-soft: #fbe8df;
-  --amber: #a16207;
-  --transfer: var(--violet);
-  --transfer-soft: var(--violet-soft);
-}
-:root[data-mode='dark'][data-vision='safe'] {
-  --green: #5aa0ff;
-  --green-bright: #8ec0ff;
-  --green-soft: #13284a;
-  --red: #f08a3c;
-  --red-soft: #3a2314;
-  --amber: #f5c542;
-}
-
-/* ------------------------------------------------------------ less glass
-
-   The glass circles and bars drawn solid: no blur, and the surface
-   behind them rather than a tint of whatever scrolls under. UIKit's
-   own bar on the phone follows the phone's own setting. */
-html:root[data-transparency='reduce'] {
-  --glass-bg: var(--surface);
-  --glass-border: var(--line);
-  --glass-blur: none;
-}
-:root[data-transparency='reduce'] *,
-:root[data-transparency='reduce'] *::before,
-:root[data-transparency='reduce'] *::after {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-/* ------------------------------------------------------------ less motion */
-:root[data-motion='reduce'] *,
-:root[data-motion='reduce'] *::before,
-:root[data-motion='reduce'] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
-}
-
-/* ------------------------------------------------------------ page width (desktop) */
-@media (min-width: 761px) {
-  :root[data-width='compact'] .screen { max-width: 960px; }
-  :root[data-width='full'] .screen { max-width: none; }
+  /* What the shared components in ui.tsx ask for by older names. */
+  --blue: var(--accent);
+  --blue-bright: var(--accent);
+  --blue-soft: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  --green-bright: var(--green);
+  --violet: var(--accent);
+  --violet-soft: var(--blue-soft);
+  --solid: var(--accent);
+  --on-solid: var(--on-accent);
+  --bg-deep: var(--surface-3);
+  --brand-bg: var(--accent);
+  --shadow-xs: var(--shadow-low);
+  --shadow-sm: var(--shadow-low);
+  --shadow-md: var(--shadow-pop);
+  --shadow-lg: var(--shadow-pop);
+  --ring: 0 0 0 1px var(--accent);
+  --grain: none;
+  --r-3xl: var(--r-2xl);
+  --wide: 0;
 }

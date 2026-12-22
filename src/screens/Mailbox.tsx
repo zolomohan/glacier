@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '../components/Icon';
-import { Button, Empty, IconButton } from '../components/ui';
+import { Button } from '../components/ui';
 import { Avatar } from '../components/ChatParts';
+import { PanelHeader } from '../components/Shell';
+import type { Route } from '../components/Sidebar';
 import { Reader, type ReaderEmail } from '../components/Reader';
-import { api, errorText, JUNK_PREFIX, when, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
+import { api, errorText, JUNK_PREFIX, when, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
 import { toast, toastError } from '../lib/toasts';
 
-const HEADS: Record<string, { title: string; hint: string }> = {
-  important: { title: 'Important', hint: 'What Claude thinks needs you.' },
-  other: { title: 'Other', hint: 'Still in your inbox, just not worth interrupting you for.' },
-  promotions: { title: 'Promotions', hint: 'Ads and offers Claude archived. They never reach your inbox.' },
-  archive: { title: 'Archive', hint: 'Everything out of the inbox.' },
-  sent: { title: 'Sent', hint: 'What you sent.' },
+export type MailView = 'important' | 'other' | 'promotions' | 'archive' | 'sent';
+
+const TITLES: Record<MailView, string> = {
+  important: 'Important',
+  other: 'Other',
+  promotions: 'Promotions',
+  archive: 'Archive',
+  sent: 'Sent',
 };
+const VIEWS = Object.keys(TITLES) as MailView[];
+/** What Claude sorts new mail between: these stand side by side as tabs. */
+const SORTED: MailView[] = ['important', 'other', 'promotions'];
 
 export const toReader = (m: MessageSummary): ReaderEmail => ({
   id: m.gmail_message_id,
@@ -28,11 +35,15 @@ export const toReader = (m: MessageSummary): ReaderEmail => ({
 
 /**
  * A mail screen: the list Claude sorted on the left, the open email on the
- * right. A folder Claude keeps filled says what it's filling it with, and
+ * right. Searching is the same screen with the field in place of the title
+ * and the tabs saying where to look. A folder Claude keeps filled says what it's filling it with, and
  * offers to stop.
  */
 export function Mailbox({
-  view,
+  view: given,
+  searching = false,
+  counts,
+  onNavigate,
   folder,
   rule,
   refreshKey,
@@ -42,6 +53,9 @@ export function Mailbox({
   onCountsChanged,
 }: {
   view: View;
+  searching?: boolean;
+  counts: Counts | null;
+  onNavigate: (route: Route) => void;
   folder?: Folder;
   rule?: SmartRule;
   /** Bumped when mail changed elsewhere (a sync, the chat). */
@@ -51,6 +65,9 @@ export function Mailbox({
   onAskAttachment: (email: ReaderEmail, filename: string) => void;
   onCountsChanged: () => void;
 }) {
+  const [where, setWhere] = useState<MailView>('important');
+  const [finding, setFinding] = useState(false);
+  const view: View = searching ? where : given;
   const [messages, setMessages] = useState<MessageSummary[] | null>(null);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<ReaderEmail | null>(null);
@@ -70,8 +87,9 @@ export function Mailbox({
   useEffect(() => {
     setMessages(null);
     setOpen(null);
-    setQuery('');
-  }, [key]);
+    if (!searching) setQuery('');
+    setFinding(false);
+  }, [key, searching]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), query ? 180 : 0);
@@ -79,18 +97,18 @@ export function Mailbox({
   }, [load, refreshKey, query]);
 
   const junk = folder?.name.startsWith(JUNK_PREFIX) ?? false;
-  const head = folder
-    ? {
-        title: junk ? folder.name.slice(JUNK_PREFIX.length) : folder.name,
-        hint: junk ? 'Junk. Mail here never reaches your inbox.' : `${folder.message_count.toLocaleString()} emails`,
-      }
-    : HEADS[key] ?? { title: key, hint: '' };
+  const title = folder ? (junk ? folder.name.slice(JUNK_PREFIX.length) : folder.name) : TITLES[key as MailView] ?? key;
+  const tabs = searching ? VIEWS : SORTED.includes(key as MailView) ? SORTED : null;
+  const tabCount: Partial<Record<MailView, number>> = searching
+    ? {}
+    : { important: counts?.important_unread, other: counts?.other_unread };
+  const unread = messages?.filter((m) => m.is_unread).length ?? 0;
 
   const stopFiling = async () => {
     if (!folder) return;
     try {
       await api.deleteSmartRule(folder.id);
-      toast(`Claude won't file new mail into ${head.title} any more`);
+      toast(`Claude won't file new mail into ${title} any more`);
       onCountsChanged();
     } catch (e) {
       toastError(errorText(e));
@@ -122,42 +140,82 @@ export function Mailbox({
   };
 
   return (
-    <div className="mailbox">
+    <div className={`mailbox ${open ? 'is-reading' : ''}`}>
       <section className="mail-list-pane">
-        <header className="mail-head">
-          <div>
-            <h1>
-              {junk && <Icon name="ban" size={20} />} {head.title}
-            </h1>
-            <p>{head.hint}</p>
-          </div>
-          <IconButton icon="refresh-cw" label="Refresh" onClick={() => void load()} />
-        </header>
-        {rule && (
-          <div className={`mail-rule ${junk ? 'is-junk' : ''}`}>
-            <Icon name="sparkles" size={14} />
-            <span>
-              Claude files new mail here when it's <em>{lowerFirst(rule.description)}</em>
-            </span>
-            <Button size="sm" tone="ghost" onClick={stopFiling}>
-              Stop
-            </Button>
+        <PanelHeader
+          plain={!!tabs}
+          actions={
+            !searching && (
+              <>
+                <button
+                  className={`round is-md ${finding ? 'is-open' : ''}`}
+                  aria-label={`Search ${title}`}
+                  data-tip={`Search ${title}`}
+                  onClick={() => {
+                    setFinding(!finding);
+                    setQuery('');
+                  }}
+                >
+                  <Icon name={finding ? 'x' : 'search'} size={14} strokeWidth={2.2} />
+                </button>
+                <button className="round is-md" aria-label="Refresh" data-tip="Refresh" onClick={() => void load()}>
+                  <Icon name="refresh-cw" size={14} strokeWidth={2.2} />
+                </button>
+              </>
+            )
+          }
+        >
+          {searching || finding ? (
+            <label className="head-search">
+              <Icon name="search" size={14} strokeWidth={2.2} />
+              <input
+                autoFocus
+                value={query}
+                placeholder={searching ? 'Search your mail…' : `Search ${title}…`}
+                aria-label="Search"
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Escape') return;
+                  setQuery('');
+                  setFinding(false);
+                }}
+              />
+            </label>
+          ) : (
+            <h2>{title}</h2>
+          )}
+        </PanelHeader>
+        {tabs && (
+          <div className="tabs" role="tablist">
+            {tabs.map((t) => (
+              <button
+                key={t}
+                role="tab"
+                aria-selected={key === t}
+                className={`tab ${key === t ? 'is-active' : ''}`}
+                onClick={() => (searching ? setWhere(t) : onNavigate(t))}
+              >
+                {TITLES[t]}
+                {!!tabCount[t] && <span>{tabCount[t]}</span>}
+              </button>
+            ))}
           </div>
         )}
-        <label className="mail-search">
-          <Icon name="search" size={15} />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${head.title}`} />
-        </label>
         <div className="mail-rows">
+          {rule && (
+            <div className="mail-rule">
+              <p>
+                Claude files new mail here when it's <em>{lowerFirst(rule.description)}</em>
+              </p>
+              <Button size="sm" onClick={stopFiling}>
+                Stop filing
+              </Button>
+            </div>
+          )}
           {error && <p className="mail-error">{error}</p>}
           {messages === null && !error && <ListSkeleton />}
           {messages?.length === 0 && (
-            <Empty
-              art="inbox"
-              tone={key === 'important' ? 'green' : 'blue'}
-              title={query ? 'Nothing matches' : key === 'important' ? 'Nothing needs you' : 'Nothing here'}
-              body={query ? undefined : key === 'important' ? 'Claude will put anything important here as it arrives.' : undefined}
-            />
+            <p className="mail-none">{query ? 'Nothing matches' : key === 'important' ? 'Nothing needs you' : 'Nothing here'}</p>
           )}
           {messages?.map((m) => (
             <MailRow key={m.gmail_message_id} m={m} active={open?.id === m.gmail_message_id} onOpen={() => setOpen(toReader(m))} />
@@ -166,11 +224,14 @@ export function Mailbox({
       </section>
       <section className="mail-reader-pane">
         {open ? (
-          <Reader email={open} onGone={gone} onChanged={patch} onAsk={onAsk} onDiscard={onDiscard} onAskAttachment={onAskAttachment} />
+          <Reader
+            email={open}
+            onClose={() => setOpen(null)}
+            onGone={gone} onChanged={patch} onAsk={onAsk} onDiscard={onDiscard} onAskAttachment={onAskAttachment} />
         ) : (
           <div className="reader-empty">
-            <Icon name="mail-open" size={28} />
-            <p>Pick an email to read it.</p>
+            <Icon name={searching ? 'search' : 'inbox'} size={84} strokeWidth={0.6} />
+            <p>{searching ? 'Find any email by who sent it or what it says' : unread > 0 ? `${unread} unread ${unread === 1 ? 'email' : 'emails'}` : 'No email open'}</p>
           </div>
         )}
       </section>
@@ -182,15 +243,18 @@ function MailRow({ m, active, onOpen }: { m: MessageSummary; active: boolean; on
   const name = m.sender_name || m.sender_email;
   return (
     <button className={`mail-row ${active ? 'is-active' : ''} ${m.is_unread ? 'is-unread' : ''}`} onClick={onOpen}>
-      <Avatar name={name} size={34} />
+      <Avatar name={name} size={32} />
       <span className="mail-row-text">
         <span className="mail-row-top">
+          {m.is_unread && <i className="unread-dot" aria-label="Unread" />}
           <strong>{name}</strong>
-          {m.is_starred && <Icon name="star" size={12} className="mail-row-star" />}
+          <span className="mail-row-subject">{m.subject || '(no subject)'}</span>
+          {m.is_starred && <Icon name="star" size={14} className="mail-row-star" />}
+        </span>
+        <span className="mail-row-foot">
+          <span className="mail-row-snippet">{m.ai_reason || m.snippet}</span>
           <time>{when(m.received_at)}</time>
         </span>
-        <span className="mail-row-subject">{m.subject || '(no subject)'}</span>
-        <span className="mail-row-snippet">{m.ai_reason ? <><Icon name="sparkles" size={11} /> {m.ai_reason}</> : m.snippet}</span>
       </span>
     </button>
   );

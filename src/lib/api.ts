@@ -243,4 +243,10 @@ export function when(ms: number): string {
   });
 }
 
+/** A model id as people say it: `claude-opus-5-5` is Opus 5.5. */
+export function modelName(id: string): string {
+  const [family, ...version] = id.replace(/^claude-/, '').split('-');
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version.join('.')}`.trim();
+}
+
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
