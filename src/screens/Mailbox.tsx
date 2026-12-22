@@ -6,6 +6,7 @@ import { PanelHeader } from '../components/Shell';
 import type { Route } from '../components/Sidebar';
 import { Reader, type ReaderEmail } from '../components/Reader';
 import { api, CODES_FOLDER, errorText, JUNK_PREFIX, when, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
+import { dragEmail } from '../lib/dragEmail';
 import { toast, toastError } from '../lib/toasts';
 
 export type MailView = 'important' | 'archive' | 'sent';
@@ -250,7 +251,11 @@ export function Mailbox({
 function MailRow({ m, active, onOpen }: { m: MessageSummary; active: boolean; onOpen: () => void }) {
   const name = m.sender_name || m.sender_email;
   return (
-    <button className={`mail-row ${active ? 'is-active' : ''} ${m.is_unread ? 'is-unread' : ''}`} onClick={onOpen}>
+    <button
+      className={`mail-row ${active ? 'is-active' : ''} ${m.is_unread ? 'is-unread' : ''}`}
+      onClick={onOpen}
+      onPointerDown={(e) => dragEmail(e, { id: m.gmail_message_id, from: name, subject: m.subject ?? '' })}
+    >
       <Avatar name={name} size={32} />
       <span className="mail-row-text">
         <span className="mail-row-top">

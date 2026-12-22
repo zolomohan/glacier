@@ -1,0 +1,96 @@
+import { useSyncExternalStore, type PointerEvent } from 'react';
+import type { Selection } from './chat';
+
+type Email = Selection['emails'][number];
+
+/**
+ * An email on its way from the mail list to the agent.
+ *
+ * Followed by pointer rather than the browser's own drag and drop: the
+ * desktop window takes those events for files dropped from outside, and they
+ * may never reach the page.
+ */
+export interface Drag {
+  email: Email;
+  x: number;
+  y: number;
+  /** It's over the agent, so letting go hands it over. */
+  over: boolean;
+}
+
+/** How far a press travels before it's a drag and not a click. */
+const SLOP = 6;
+/** Marks what an email can be dropped on. */
+export const DROP = { 'data-email-drop': '' };
+
+let drag: Drag | null = null;
+const subscribers = new Set<() => void>();
+const set = (next: Drag | null) => {
+  drag = next;
+  subscribers.forEach((f) => f());
+};
+const subscribe = (f: () => void) => {
+  subscribers.add(f);
+  return () => subscribers.delete(f);
+};
+
+export const useDrag = () => useSyncExternalStore(subscribe, () => drag);
+
+let onDrop: (email: Email) => void = () => {};
+/** What becomes of an email dropped on the agent. */
+export const setEmailDrop = (f: typeof onDrop) => void (onDrop = f);
+
+/** Goes on a row's pointer down: from there a drag, or still a click. */
+export function dragEmail(e: PointerEvent<HTMLElement>, email: Email) {
+  // A finger on the list is scrolling it.
+  if (e.button !== 0 || e.pointerType === 'touch') return;
+  const row = e.currentTarget;
+  const { pointerId, clientX, clientY } = e;
+
+  const move = (at: globalThis.PointerEvent) => {
+    if (at.pointerId !== pointerId) return;
+    if (!drag) {
+      if (Math.hypot(at.clientX - clientX, at.clientY - clientY) < SLOP) return;
+      // Captured, so the drag carries on over the open email's own frame.
+      if (row.isConnected) row.setPointerCapture(pointerId);
+      document.documentElement.classList.add('is-dragging-email');
+    }
+    const under = document.elementFromPoint(at.clientX, at.clientY);
+    set({ email, x: at.clientX, y: at.clientY, over: !!under?.closest('[data-email-drop]') });
+  };
+  const end = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', end);
+    window.removeEventListener('blur', end);
+    window.removeEventListener('keydown', key, true);
+    document.documentElement.classList.remove('is-dragging-email');
+    if (row.hasPointerCapture(pointerId)) row.releasePointerCapture(pointerId);
+    if (drag) set(null);
+  };
+  const up = (at: globalThis.PointerEvent) => {
+    if (at.pointerId !== pointerId) return;
+    const dropped = drag;
+    end();
+    if (!dropped) return;
+    // The press that ends a drag would open the email too.
+    const swallow = (c: MouseEvent) => {
+      c.stopPropagation();
+      c.preventDefault();
+    };
+    window.addEventListener('click', swallow, { capture: true, once: true });
+    window.setTimeout(() => window.removeEventListener('click', swallow, true));
+    if (dropped.over) onDrop(email);
+  };
+  const key = (k: KeyboardEvent) => {
+    if (k.key !== 'Escape' || !drag) return;
+    k.stopPropagation();
+    k.preventDefault();
+    end();
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', end);
+  window.addEventListener('blur', end);
+  window.addEventListener('keydown', key, true);
+}

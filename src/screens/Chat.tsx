@@ -5,8 +5,10 @@ import { Mark } from '../components/Mark';
 import { ChatHistory } from '../components/ChatHistory';
 import { Composer } from '../components/Composer';
 import { Conversation, isFresh } from '../components/Conversation';
+import { AgentDrop } from '../components/EmailDrag';
 import { PanelHeader } from '../components/Shell';
 import { ask, newChat, saveChat, unsaveChat, useChat } from '../lib/chat';
+import { DROP } from '../lib/dragEmail';
 import type { AiInfo, EmailRow } from '../lib/api';
 
 /** What the empty chat offers to start with. */
@@ -60,7 +62,8 @@ export function Chat({
   const fresh = isFresh(chat);
 
   return (
-    <div className="agent">
+    <div className="agent" {...DROP}>
+      <AgentDrop />
       <PanelHeader
         actions={
           <>

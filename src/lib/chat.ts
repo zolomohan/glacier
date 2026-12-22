@@ -434,6 +434,12 @@ export function pickEmails(emails: Selection['emails']) {
   if (emails.length > 0) set({ selection: { emails } });
 }
 
+/** Adds an email to any already waiting in the composer. */
+export function addEmail(email: Selection['emails'][number]) {
+  const have = state.selection?.emails ?? [];
+  if (!have.some((e) => e.id === email.id)) set({ selection: { emails: [...have, email] } });
+}
+
 export function dropSelection() {
   set({ selection: null });
 }

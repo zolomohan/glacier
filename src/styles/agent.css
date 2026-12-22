@@ -20,6 +20,7 @@
 .agent-grip:is(.is-dragging, :focus-visible)::after { opacity: 1; background: var(--accent); }
 
 .agent {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -147,6 +148,46 @@
 }
 .send.is-ready { background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-low); }
 .send.is-ready:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+
+/* ------------------------------------------------------------ dropped in */
+.email-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  max-width: 280px;
+  padding: 7px 10px;
+  border: var(--hairline) solid var(--menu-line);
+  border-radius: var(--r-md);
+  background: var(--menu);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink);
+  font-size: var(--text-xs);
+  pointer-events: none;
+}
+.email-ghost svg { flex-shrink: 0; }
+.email-ghost span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.email-drop { position: absolute; inset: 0; z-index: 5; padding: 8px; background: color-mix(in srgb, var(--panel) 82%, transparent); pointer-events: none; animation: tip-in 0.12s var(--ease); }
+.email-drop.is-edge { position: fixed; inset: 8px 8px 8px auto; z-index: 45; width: min(320px, 50vw); border-radius: var(--r-xl); background: var(--panel); box-shadow: var(--shadow-pop); pointer-events: auto; }
+.email-drop-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-4);
+  height: 100%;
+  border: 1px dashed var(--ink-4);
+  border-radius: var(--r-lg);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-align: center;
+}
+.email-drop-hint.is-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--ink-strong); }
+.is-dragging-email, .is-dragging-email * { cursor: grabbing !important; }
 
 /* ------------------------------------------------------------ what's said */
 .ask-file { max-width: 100%; border-radius: var(--r-sm); background: var(--surface-3); font-size: var(--text-xs); }

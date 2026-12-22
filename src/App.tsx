@@ -9,13 +9,15 @@ import { Mark } from './components/Mark';
 import { ConnectIcloud } from './components/ConnectIcloud';
 import { AgentGrip, useAgentWidth } from './components/AgentGrip';
 import { SidebarControl } from './components/Shell';
+import { EmailDrag } from './components/EmailDrag';
 import { Tooltips } from './components/Tooltips';
 import type { ReaderEmail } from './components/Reader';
 import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
 import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type Provider, type SmartRule, type SyncProgress } from './lib/api';
-import { ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
+import { addEmail, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
+import { setEmailDrop } from './lib/dragEmail';
 import { useMediaQuery } from './lib/media';
 import { ease } from './lib/motion';
 import { toast, toastError } from './lib/toasts';
@@ -311,6 +313,14 @@ export default function App() {
     showAgent();
   };
 
+  // An email dragged onto the agent joins the chat that's open.
+  useEffect(() =>
+    setEmailDrop((email) => {
+      addEmail(email);
+      showAgent();
+    }),
+  );
+
   const askAttachment = (email: ReaderEmail, filename: string) => {
     askAbout(email);
     prefill(`What's in ${filename}?`);
@@ -548,6 +558,7 @@ export default function App() {
           onRulesChanged={loadSide}
         />
         {signIn}
+        <EmailDrag agentShown={agentShown} />
         <Toasts />
         <Tooltips />
       </div>
