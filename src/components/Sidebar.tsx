@@ -1,17 +1,29 @@
-import { useRef, useState, type ReactNode } from 'react';
-import { Icon } from './Icon';
-import { CardArt } from './Mark';
-import { MenuList, Popover } from './Popover';
-import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
+import { useRef, useState, type ReactNode } from "react";
+import { Icon } from "./Icon";
+import { CardArt } from "./Mark";
+import { MenuList, Popover } from "./Popover";
+import {
+  JUNK_PREFIX,
+  type AccountInfo,
+  type Counts,
+  type Folder,
+  type SmartRule,
+} from "../lib/api";
 
 /** Where the app is: the agent's page, a mail screen, search, or a folder by id. */
-export type Route = 'chat' | 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
+export type Route =
+  | "chat"
+  | "search"
+  | "important"
+  | "archive"
+  | "sent"
+  | `folder:${number}`;
 
 export const folderRoute = (id: number): Route => `folder:${id}`;
 export const folderOf = (route: Route): number | null =>
-  route.startsWith('folder:') ? Number(route.slice(7)) : null;
+  route.startsWith("folder:") ? Number(route.slice(7)) : null;
 
-const CARD_KEY = 'glacier.card.hidden';
+const CARD_KEY = "glacier.card.hidden";
 
 /**
  * The column down the left: the account, then the mail Claude has sorted
@@ -41,18 +53,39 @@ export function Sidebar({
   rules: SmartRule[];
   syncing: boolean;
   onSync: () => void;
-  theme: 'light' | 'dark';
+  theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onMakeFolder: () => void;
 }) {
   const smart = new Set(rules.map((r) => r.folderId));
-  const own = folders.filter((f) => !f.name.startsWith(JUNK_PREFIX) && f.name !== 'Junk');
-  const junk = folders.filter((f) => f.name.startsWith(JUNK_PREFIX));
-  const item = (id: Route, label: string, icon: string, count?: number, tip?: string) => (
-    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} active={route === id} onClick={() => onNavigate(id)} />
+  const own = folders.filter(
+    (f) => !f.name.startsWith(JUNK_PREFIX) && f.name !== "Junk",
   );
-  const filled = (f: Folder) => (smart.has(f.id) ? 'Claude keeps this filled' : undefined);
+  const junk = folders.filter((f) => f.name.startsWith(JUNK_PREFIX));
+  // Folders Claude keeps filled by a rule of the user's, apart from the
+  // folders and subfolders it files mail into as it goes.
+  const smartOwn = own.filter((f) => smart.has(f.id));
+  const plain = own.filter((f) => !smart.has(f.id));
+  const item = (
+    id: Route,
+    label: string,
+    icon: string,
+    count?: number,
+    tip?: string,
+  ) => (
+    <NavItem
+      key={id}
+      label={label}
+      icon={icon}
+      count={count}
+      tip={tip}
+      active={route === id}
+      onClick={() => onNavigate(id)}
+    />
+  );
+  const filled = (f: Folder) =>
+    smart.has(f.id) ? "Claude keeps this filled" : undefined;
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
@@ -65,30 +98,76 @@ export function Sidebar({
           onToggleTheme={onToggleTheme}
           onOpenSettings={onOpenSettings}
         />
-        <button className={`round is-md ${route === 'search' ? 'is-open' : ''}`} onClick={() => onNavigate('search')} aria-label="Search" data-tip="Search your mail" data-tip-key="/">
+        <button
+          className={`round is-md ${route === "search" ? "is-open" : ""}`}
+          onClick={() => onNavigate("search")}
+          aria-label="Search"
+          data-tip="Search your mail"
+          data-tip-key="/"
+        >
           <Icon name="search" size={14} strokeWidth={2.2} />
         </button>
-        <button className="round is-md is-raised" onClick={onNewChat} aria-label="New chat" data-tip="New chat" data-tip-key="⌘K">
+        <button
+          className="round is-md is-raised"
+          onClick={onNewChat}
+          aria-label="New chat"
+          data-tip="New chat"
+          data-tip-key="⌘K"
+        >
           <Icon name="square-pen" size={14} strokeWidth={2.2} />
         </button>
       </header>
 
       <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
-          {item('important', 'Important', 'inbox', counts?.important_unread)}
-          {item('archive', 'Archive', 'archive')}
-          {item('sent', 'Sent', 'send')}
-          {item('chat', 'Agent', 'mouse-pointer-2')}
+          {item("important", "Important", "inbox", counts?.important_unread)}
+          {item("archive", "Archive", "archive")}
+          {item("sent", "Sent", "send")}
+          {item("chat", "Agent", "mouse-pointer-2")}
         </nav>
 
-        <NavGroup label="Folders" storageKey="folders">
-          <FolderTree folders={own} route={route} onNavigate={onNavigate} tip={filled} />
-          <NavItem label="New folder" icon="plus" onClick={onMakeFolder} tip="Ask Claude to make one" />
+        <NavGroup label="Smart folders" storageKey="smart">
+          {smartOwn.map((f) => (
+            <NavItem
+              key={f.id}
+              label={f.name}
+              icon="sparkles"
+              count={f.unread_count}
+              tip={filled(f)}
+              active={route === folderRoute(f.id)}
+              onClick={() => onNavigate(folderRoute(f.id))}
+            />
+          ))}
+          <NavItem
+            label="New smart folder"
+            icon="plus"
+            onClick={onMakeFolder}
+            tip="Ask Claude to make one"
+          />
         </NavGroup>
+
+        {plain.length > 0 && (
+          <NavGroup label="Folders" storageKey="folders">
+            <FolderTree
+              folders={plain}
+              route={route}
+              onNavigate={onNavigate}
+              tip={() => undefined}
+            />
+          </NavGroup>
+        )}
 
         {junk.length > 0 && (
           <NavGroup label="Junk" storageKey="junk">
-            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, filled(f)))}
+            {junk.map((f) =>
+              item(
+                folderRoute(f.id),
+                f.name.slice(JUNK_PREFIX.length),
+                "ban",
+                undefined,
+                filled(f),
+              ),
+            )}
           </NavGroup>
         )}
       </div>
@@ -117,9 +196,9 @@ function FolderTree({
   const names = new Set(folders.map((f) => f.name));
   // A folder's parent is the longest other folder its name starts with.
   const parentOf = (f: Folder) => {
-    const parts = f.name.split('/');
+    const parts = f.name.split("/");
     for (let n = parts.length - 1; n > 0; n--) {
-      const p = parts.slice(0, n).join('/');
+      const p = parts.slice(0, n).join("/");
       if (names.has(p)) return p;
     }
     return null;
@@ -131,7 +210,9 @@ function FolderTree({
   }
   const [closed, setClosed] = useState<Set<string>>(() => {
     try {
-      return new Set(JSON.parse(localStorage.getItem('glacier.nav.closedFolders') ?? '[]'));
+      return new Set(
+        JSON.parse(localStorage.getItem("glacier.nav.closedFolders") ?? "[]"),
+      );
     } catch {
       return new Set();
     }
@@ -142,7 +223,10 @@ function FolderTree({
     else next.add(name);
     setClosed(next);
     try {
-      localStorage.setItem('glacier.nav.closedFolders', JSON.stringify([...next]));
+      localStorage.setItem(
+        "glacier.nav.closedFolders",
+        JSON.stringify([...next]),
+      );
     } catch {
       /* not kept */
     }
@@ -156,7 +240,7 @@ function FolderTree({
         <div key={f.id} role="group">
           <NavItem
             label={parent ? f.name.slice(parent.length + 1) : f.name}
-            icon={kids ? (open ? 'folder-open' : 'folder') : 'folder'}
+            icon={kids ? (open ? "folder-open" : "folder") : "folder"}
             count={f.unread_count}
             tip={tip(f)}
             depth={depth}
@@ -195,9 +279,9 @@ function NavItem({
 }) {
   return (
     <button
-      className={`nav-item ${active ? 'is-active' : ''}`}
+      className={`nav-item ${active ? "is-active" : ""}`}
       style={depth ? { paddingLeft: 8 + depth * 16 } : undefined}
-      aria-current={active ? 'page' : undefined}
+      aria-current={active ? "page" : undefined}
       aria-expanded={onToggle ? open : undefined}
       data-tip={tip}
       onClick={onClick}
@@ -206,7 +290,7 @@ function NavItem({
         <span
           className="nav-twisty"
           role="button"
-          aria-label={open ? 'Fold away' : 'Show subfolders'}
+          aria-label={open ? "Fold away" : "Show subfolders"}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
@@ -218,17 +302,27 @@ function NavItem({
         <Icon name={icon} size={14} strokeWidth={2.2} />
       )}
       <span className="nav-label">{label}</span>
-      {!!count && <span className="nav-count">{count > 999 ? '999+' : count}</span>}
+      {!!count && (
+        <span className="nav-count">{count > 999 ? "999+" : count}</span>
+      )}
     </button>
   );
 }
 
 /** A run of the sidebar that folds away under its name, and stays folded. */
-function NavGroup({ label, storageKey, children }: { label: string; storageKey: string; children: ReactNode }) {
+function NavGroup({
+  label,
+  storageKey,
+  children,
+}: {
+  label: string;
+  storageKey: string;
+  children: ReactNode;
+}) {
   const key = `glacier.nav.${storageKey}`;
   const [open, setOpen] = useState(() => {
     try {
-      return localStorage.getItem(key) !== 'closed';
+      return localStorage.getItem(key) !== "closed";
     } catch {
       return true;
     }
@@ -236,16 +330,22 @@ function NavGroup({ label, storageKey, children }: { label: string; storageKey: 
   const toggle = () => {
     setOpen(!open);
     try {
-      localStorage.setItem(key, open ? 'closed' : 'open');
+      localStorage.setItem(key, open ? "closed" : "open");
     } catch {
       /* this visit only */
     }
   };
   return (
-    <section className={`nav-group ${open ? '' : 'is-closed'}`}>
+    <section className={`nav-group ${open ? "" : "is-closed"}`}>
       <button className="nav-group-label" onClick={toggle} aria-expanded={open}>
         {label}
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          aria-hidden
+        >
           <path d="M5.2 6.6c-.3-.4 0-.9.4-.9h4.8c.5 0 .7.5.4.9L8.4 9.9a.5.5 0 0 1-.8 0z" />
         </svg>
       </button>
@@ -270,7 +370,7 @@ function AccountMenu({
   account: AccountInfo;
   syncing: boolean;
   onSync: () => void;
-  theme: 'light' | 'dark';
+  theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenSettings: () => void;
 }) {
@@ -279,20 +379,51 @@ function AccountMenu({
   const name = account.display_name || account.email;
   return (
     <>
-      <button ref={button} className={`account ${open ? 'is-open' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title={account.email}>
+      <button
+        ref={button}
+        className={`account ${open ? "is-open" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={account.email}
+      >
         <span className="account-mark" aria-hidden>
           {name.trim().slice(0, 2).toUpperCase()}
         </span>
         <span className="account-name">{name}</span>
-        <Icon name={syncing ? 'refresh-cw' : 'chevron-down'} size={10} strokeWidth={3} className={syncing ? 'spin' : ''} />
+        <Icon
+          name={syncing ? "refresh-cw" : "chevron-down"}
+          size={10}
+          strokeWidth={3}
+          className={syncing ? "spin" : ""}
+        />
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor={button} width={230} label="Account menu">
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={button}
+        width={230}
+        label="Account menu"
+      >
         <MenuList
           onDone={() => setOpen(false)}
           entries={[
-            { id: 'settings', label: 'Settings…', keys: ['⌘', ','], run: onOpenSettings },
-            { id: 'sync', label: syncing ? 'Checking mail…' : 'Check for new mail', separated: true, run: onSync },
-            { id: 'theme', label: theme === 'dark' ? 'Use light theme' : 'Use dark theme', run: onToggleTheme },
+            {
+              id: "settings",
+              label: "Settings…",
+              keys: ["⌘", ","],
+              run: onOpenSettings,
+            },
+            {
+              id: "sync",
+              label: syncing ? "Checking mail…" : "Check for new mail",
+              separated: true,
+              run: onSync,
+            },
+            {
+              id: "theme",
+              label: theme === "dark" ? "Use light theme" : "Use dark theme",
+              run: onToggleTheme,
+            },
           ]}
         />
       </Popover>
@@ -304,7 +435,7 @@ function AccountMenu({
 function SideCard({ onOpen }: { onOpen: () => void }) {
   const [shown, setShown] = useState(() => {
     try {
-      return localStorage.getItem(CARD_KEY) !== '1';
+      return localStorage.getItem(CARD_KEY) !== "1";
     } catch {
       return true;
     }
@@ -323,7 +454,7 @@ function SideCard({ onOpen }: { onOpen: () => void }) {
         onClick={() => {
           setShown(false);
           try {
-            localStorage.setItem(CARD_KEY, '1');
+            localStorage.setItem(CARD_KEY, "1");
           } catch {
             /* this visit only */
           }
