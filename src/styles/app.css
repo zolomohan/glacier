@@ -977,7 +977,7 @@ kbd {
   position: fixed;
   z-index: 80;
   left: 50%;
-  bottom: calc(var(--footer-h) + 16px);
+  bottom: 24px;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;

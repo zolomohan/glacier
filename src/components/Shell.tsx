@@ -1,6 +1,5 @@
-import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { Icon } from './Icon';
-import { ChatHistory } from './ChatHistory';
 
 /** Whether the sidebar is out of the way, and the way to bring it back. */
 export const SidebarControl = createContext<{ hidden: boolean; show: () => void }>({ hidden: false, show: () => {} });
@@ -23,42 +22,5 @@ export function PanelHeader({ children, actions, plain }: { children: ReactNode;
       </div>
       {actions && <div className="panel-actions">{actions}</div>}
     </header>
-  );
-}
-
-/** The foot of the window: the agent, one press away, and every saved chat. */
-export function Footer({
-  status,
-  agentOpen,
-  onAgent,
-  onChatOpened,
-}: {
-  /** What the app is busy with, said at the left. */
-  status: ReactNode;
-  agentOpen: boolean;
-  onAgent: () => void;
-  onChatOpened: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const history = useRef<HTMLButtonElement>(null);
-  return (
-    <footer className="foot">
-      <div className="foot-status">{status}</div>
-      <button className={`foot-agent ${agentOpen ? 'is-open' : ''}`} onClick={onAgent} aria-expanded={agentOpen} data-tip={agentOpen ? 'Hide agent' : 'Show agent'} data-tip-key="]">
-        <Icon name="mouse-pointer-2" size={14} strokeWidth={2.2} />
-        Agent
-      </button>
-      <button
-        ref={history}
-        className={`foot-history ${open ? 'is-open' : ''}`}
-        onClick={() => setOpen((o) => !o)}
-        aria-label="Saved chats"
-        aria-expanded={open}
-        data-tip="Saved chats"
-      >
-        <Icon name="history" size={14} strokeWidth={2.2} />
-      </button>
-      <ChatHistory open={open} onClose={() => setOpen(false)} anchor={history} side="top-end" onOpened={onChatOpened} />
-    </footer>
   );
 }

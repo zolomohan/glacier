@@ -6,7 +6,7 @@
 .drawer.is-right { margin-left: auto; width: 440px; border-radius: var(--r-xl) 0 0 var(--r-xl); container: agent / inline-size; overflow: hidden; }
 
 /* The gap between the two panels is the handle; the line shows on use. */
-.agent-grip { position: relative; z-index: 2; flex: none; width: 8px; margin: 8px 0 0 -8px; outline: none; cursor: col-resize; touch-action: none; }
+.agent-grip { position: relative; z-index: 2; flex: none; width: 8px; margin: 8px 0 8px -8px; outline: none; cursor: col-resize; touch-action: none; }
 .agent-grip::after {
   content: '';
   position: absolute;

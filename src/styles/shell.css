@@ -19,7 +19,7 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  margin: 8px 8px 0 0;
+  margin: 8px 8px 8px 0;
   border: var(--hairline) solid var(--line-soft);
   border-radius: var(--r-xl);
   background: var(--panel);
@@ -27,6 +27,10 @@
   overflow: hidden;
 }
 .mail-panel { min-width: 0; container: mail / inline-size; }
+.agent-button { position: absolute; top: 8px; right: 8px; z-index: 3; }
+/* Whichever header is under that button makes room for it. */
+.has-agent-button :is(.reader-head, .mail-list-pane .panel-head) { padding-right: 40px; }
+@container mail (min-width: 640.02px) { .has-agent-button .mail-list-pane .panel-head { padding-right: 8px; } }
 .app.is-bare:not(.is-drawer) .mail-panel { margin-left: 8px; }
 
 /* ------------------------------------------------------------ round
@@ -131,6 +135,7 @@
   mask-image: linear-gradient(transparent, #000 8px, #000 calc(100% - 16px), transparent);
 }
 .side-scroll::-webkit-scrollbar { display: none; }
+.side-status { display: flex; align-items: center; gap: var(--s-3); flex-shrink: 0; padding: 0 20px 10px; font-size: var(--text-xs); color: var(--ink-2); }
 .nav { display: flex; flex-direction: column; gap: 1px; min-height: 0; }
 .nav-item {
   display: flex;
@@ -246,33 +251,6 @@
 
 input::placeholder, textarea::placeholder { color: var(--ink-4); opacity: 1; }
 
-/* ------------------------------------------------------------ foot */
-.foot {
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-  flex-shrink: 0;
-  height: var(--footer-h);
-  padding: 0 10px 0 4px;
-}
-.foot-status { display: flex; align-items: center; gap: var(--s-3); flex: 1; min-width: 0; padding-left: 8px; font-size: var(--text-xs); color: var(--ink-2); }
-.foot-agent, .foot-history {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--s-3);
-  height: var(--control-md);
-  padding: 0 12px 0 10px;
-  border: var(--hairline) solid transparent;
-  border-radius: var(--r-md);
-  color: var(--ink-2);
-  font-size: var(--text-xs);
-  cursor: default;
-  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.foot-history { width: var(--control-md); padding: 0; }
-:is(.foot-agent, .foot-history):is(:hover, .is-open) { background: var(--surface-3); color: var(--ink-strong); }
-
 /* ------------------------------------------------------------ menus */
 .popover {
   position: fixed;
@@ -374,5 +352,5 @@ input::placeholder, textarea::placeholder { color: var(--ink-4); opacity: 1; }
 }
 .drawer .sidebar { width: 100%; }
 @media (max-width: 880px) {
-  .panel { margin: 0; border-width: 0 0 var(--hairline); border-radius: 0; box-shadow: none; }
+  .panel { margin: 0; border-width: 0; border-radius: 0; box-shadow: none; }
 }

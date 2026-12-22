@@ -7,7 +7,7 @@ import { Icon } from './components/Icon';
 import { Button } from './components/ui';
 import { Mark } from './components/Mark';
 import { AgentGrip, useAgentWidth } from './components/AgentGrip';
-import { Footer, SidebarControl } from './components/Shell';
+import { SidebarControl } from './components/Shell';
 import { Tooltips } from './components/Tooltips';
 import type { ReaderEmail } from './components/Reader';
 import { Chat } from './screens/Chat';
@@ -341,6 +341,7 @@ export default function App() {
       folders={folders}
       rules={rules}
       syncing={syncing}
+      status={progress && progress.stage !== 'done' && <SyncStatus progress={progress} />}
       onSync={() => void sync()}
       theme={theme}
       onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
@@ -369,7 +370,12 @@ export default function App() {
         {!drawer && !collapsed && sidebar}
         <main className="main">
           <div className="stage">
-            <div className="panel mail-panel">
+            <div className={`panel mail-panel ${agentShown ? '' : 'has-agent-button'}`}>
+              {!agentShown && (
+                <button className="round is-md agent-button" onClick={showAgent} aria-label="Show agent" data-tip="Show agent" data-tip-key="]">
+                  <Icon name="mouse-pointer-2" size={14} strokeWidth={2.2} />
+                </button>
+              )}
               <Mailbox
                 key={route === 'search' ? 'search' : 'mail'}
                 view={folderId !== null ? { folder: folderId } : route === 'search' ? 'important' : (route as MailView)}
@@ -395,12 +401,6 @@ export default function App() {
               </>
             )}
           </div>
-          <Footer
-            status={progress && progress.stage !== 'done' && <SyncStatus progress={progress} />}
-            agentOpen={agentShown}
-            onAgent={() => (agentShown ? hideAgent() : showAgent())}
-            onChatOpened={showAgent}
-          />
         </main>
         <AnimatePresence>
           {over && agentOver && (
