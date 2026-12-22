@@ -1,5 +1,5 @@
-//! Claude's triage: which mail is important, which is everyday, which is a
-//! promotion.
+//! Claude's triage: which mail is important, and which is junk (and which
+//! section of Junk it goes in).
 //!
 //! Split the same way the gatekeeper is: building the request, reading the
 //! answer and the safety policy are pure functions with tests, and the one
@@ -27,13 +27,21 @@ pub const MAX_EXAMPLES: usize = 40;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
-    /// Shown in the main view.
+    /// Shown in the inbox.
     Important,
-    /// Kept in the inbox, shown under Other.
+    /// The old middle bucket ("Other"). Triage no longer gives it: mail
+    /// sorted this way is sorted again, and shows as important meanwhile.
     Everyday,
-    /// Archived in Gmail, shown under Promotions.
+    /// Junk: archived out of the inbox into a section under Junk/. Stored as
+    /// "promotion", what it was called before Junk had sections; Claude
+    /// calls it "junk".
+    #[serde(alias = "junk")]
     Promotion,
 }
+
+/// The sections triage files junk into, when no Junk rule of the user's
+/// claims it first.
+pub const SECTIONS: &[&str] = &["Promotions", "Newsletters", "Notifications", "Social"];
 
 impl Category {
     pub fn as_str(self) -> &'static str {
@@ -48,7 +56,7 @@ impl Category {
         match s {
             "important" => Some(Category::Important),
             "everyday" => Some(Category::Everyday),
-            "promotion" => Some(Category::Promotion),
+            "promotion" | "junk" => Some(Category::Promotion),
             _ => None,
         }
     }
@@ -112,16 +120,35 @@ pub struct Verdict {
     /// The smart folder it belongs in, if any.
     #[serde(default)]
     pub rule: Option<i64>,
+    /// For junk: which of `SECTIONS` it goes in.
+    #[serde(default)]
+    pub section: Option<String>,
+}
+
+impl Verdict {
+    /// The Junk section this goes in, as a full folder name.
+    pub fn junk_folder(&self) -> String {
+        let section = self
+            .section
+            .as_deref()
+            .and_then(|s| SECTIONS.iter().find(|x| x.eq_ignore_ascii_case(s)))
+            .copied()
+            .unwrap_or("Promotions");
+        format!("{}{section}", crate::gmail::JUNK_PREFIX)
+    }
 }
 
 const INSTRUCTIONS: &str = "\
-You triage one person's email inbox. For each message, decide where it belongs:
+You triage one person's email inbox. Every message goes one of two ways:
 
-- important: needs the person's attention or they would want to see it soon. Mail from a real person writing to them (including someone new), work, money they owe or are owed, bills and payment problems, travel bookings and changes, appointments, deliveries that need action, security alerts, sign-in codes, password resets, and anything time-sensitive.
-- everyday: legitimate but not worth interrupting for. Receipts and order confirmations, shipping updates that need nothing, account notices, newsletters and digests the person probably signed up for, social network notifications, automated reports.
-- promotion: advertising. Sales, discounts, offers, deals, product announcements, marketing newsletters, cold sales outreach, \"we miss you\" mail, surveys, webinars and events promoted to a list.
+- important: stays in the inbox. Mail from a real person writing to them (including someone new), work, money they owe or are owed, bills, payment problems, receipts and order confirmations, travel bookings and changes, appointments, deliveries, security alerts, sign-in codes, password resets, account notices, and anything time-sensitive or worth keeping.
+- junk: mail they don't want in front of them. It is kept, out of the inbox, in a section of Junk. Set section to one of:
+  - Promotions: advertising. Sales, discounts, offers, deals, product announcements, cold sales outreach, \"we miss you\" mail, surveys, webinars and events promoted to a list.
+  - Newsletters: newsletters, digests and blog or content mail sent to a list.
+  - Notifications: automated notices that need nothing from them, such as app activity, product updates, routine reports and \"someone viewed your profile\".
+  - Social: notifications from social networks and communities.
 
-Signals: an unsubscribe link, a mailing list id and Gmail's CATEGORY_PROMOTIONS label point to bulk mail, but bulk mail can still be important (a bank alert) or everyday (a receipt). Someone the person has written to, or a conversation they are part of, is almost never a promotion. When unsure between important and everyday, choose important. Only say promotion with high confidence when it is plainly advertising.
+Signals: an unsubscribe link, a mailing list id and Gmail's CATEGORY_PROMOTIONS label point to bulk mail, but bulk mail can still be important (a bank alert, a receipt, a flight change). Someone the person has written to, or a conversation they are part of, is never junk. When unsure, choose important: hiding something they needed is far worse than showing them one more email. For important mail, set section to null.
 
 The kind is a short tag for what the message is. The reason is one short, specific sentence the person will read in their inbox, such as \"Invoice from Acme, due Friday\" or \"20% off sale from Nike\". Write it about the message, not about your decision.
 
@@ -152,7 +179,7 @@ pub fn system_prompt(examples: &[Example], rules: &[RuleHint]) -> String {
                 "- From {} \u{2014} \"{}\" \u{2192} {}\n",
                 e.sender_email,
                 e.subject.as_deref().unwrap_or("(no subject)"),
-                e.category.as_str()
+                if e.category == Category::Promotion { "junk" } else { "important" }
             ));
         }
     }
@@ -198,10 +225,11 @@ pub fn output_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "category", "kind", "reason", "confidence", "rule"],
+                    "required": ["id", "category", "section", "kind", "reason", "confidence", "rule"],
                     "properties": {
                         "id": { "type": "string" },
-                        "category": { "type": "string", "enum": ["important", "everyday", "promotion"] },
+                        "category": { "type": "string", "enum": ["important", "junk"] },
+                        "section": { "anyOf": [{ "type": "string", "enum": SECTIONS }, { "type": "null" }] },
                         "kind": { "type": "string", "enum": KINDS },
                         "reason": { "type": "string" },
                         "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
@@ -270,19 +298,24 @@ pub fn parse_response(resp: &Value, asked: &[TriageInput]) -> Result<Vec<Verdict
 }
 
 /// The safety rules applied on top of Claude's answer. Nothing gets hidden on
-/// a guess: a promotion Claude isn't sure about, or one in a conversation the
-/// user is part of, stays in the inbox under Other.
+/// a guess: junk Claude isn't sure about, anything in a conversation the user
+/// is part of, and security mail all stay in the inbox. Advertising can go on
+/// a fairly sure call; a newsletter or notice only on a sure one.
 pub fn apply_policy(v: &Verdict, input: &TriageInput) -> Category {
-    if v.kind == "security" {
+    if v.kind == "security" || input.in_conversation || input.user_sent_to {
         return Category::Important;
     }
     match v.category {
-        Category::Promotion
-            if v.confidence == Confidence::Low || input.in_conversation || input.user_sent_to =>
-        {
-            Category::Everyday
+        Category::Promotion => {
+            let advertising = v.junk_folder().ends_with("/Promotions");
+            let sure = match v.confidence {
+                Confidence::High => true,
+                Confidence::Medium => advertising,
+                Confidence::Low => false,
+            };
+            if sure { Category::Promotion } else { Category::Important }
         }
-        c => c,
+        _ => Category::Important,
     }
 }
 
@@ -399,6 +432,7 @@ mod tests {
             reason: "r".into(),
             confidence,
             rule: None,
+            section: None,
         }
     }
 
@@ -413,7 +447,31 @@ mod tests {
     #[test]
     fn an_unsure_promotion_is_kept_in_the_inbox() {
         let v = verdict("a", Category::Promotion, Confidence::Low, "marketing");
-        assert_eq!(apply_policy(&v, &input("a")), Category::Everyday);
+        assert_eq!(apply_policy(&v, &input("a")), Category::Important);
+    }
+
+    #[test]
+    fn a_newsletter_goes_to_junk_only_on_a_sure_call() {
+        let mut v = verdict("a", Category::Promotion, Confidence::Medium, "newsletter");
+        v.section = Some("Newsletters".into());
+        assert_eq!(apply_policy(&v, &input("a")), Category::Important);
+        v.confidence = Confidence::High;
+        assert_eq!(apply_policy(&v, &input("a")), Category::Promotion);
+        assert_eq!(v.junk_folder(), "Junk/Newsletters");
+    }
+
+    #[test]
+    fn nothing_lands_in_the_old_middle_bucket() {
+        let v = verdict("a", Category::Everyday, Confidence::High, "receipt");
+        assert_eq!(apply_policy(&v, &input("a")), Category::Important);
+    }
+
+    #[test]
+    fn an_unknown_section_falls_back_to_promotions() {
+        let mut v = verdict("a", Category::Promotion, Confidence::High, "marketing");
+        assert_eq!(v.junk_folder(), "Junk/Promotions");
+        v.section = Some("Whatever".into());
+        assert_eq!(v.junk_folder(), "Junk/Promotions");
     }
 
     #[test]
@@ -421,10 +479,10 @@ mod tests {
         let v = verdict("a", Category::Promotion, Confidence::High, "marketing");
         let mut i = input("a");
         i.in_conversation = true;
-        assert_eq!(apply_policy(&v, &i), Category::Everyday);
+        assert_eq!(apply_policy(&v, &i), Category::Important);
         let mut i = input("a");
         i.user_sent_to = true;
-        assert_eq!(apply_policy(&v, &i), Category::Everyday);
+        assert_eq!(apply_policy(&v, &i), Category::Important);
     }
 
     #[test]
@@ -440,7 +498,7 @@ mod tests {
             "content": [
                 { "type": "thinking", "thinking": "" },
                 { "type": "text", "text": r#"{"results":[
-                    {"id":"a","category":"promotion","kind":"marketing","reason":"Sale","confidence":"high","rule":3},
+                    {"id":"a","category":"junk","section":"Promotions","kind":"marketing","reason":"Sale","confidence":"high","rule":3},
                     {"id":"zzz","category":"important","kind":"person","reason":"x","confidence":"high"}
                 ]}"# }
             ]

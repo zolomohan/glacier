@@ -122,9 +122,7 @@ const row = (m: Mail): EmailRow => ({
 function inView(m: Mail, view: View): boolean {
   if (typeof view !== 'string') return m.folder === view.folder && m.place !== 'trash';
   switch (view) {
-    case 'important': return m.place === 'inbox' && m.ai_category === 'important';
-    case 'other': return m.place === 'inbox' && m.ai_category === 'everyday';
-    case 'promotions': return m.ai_category === 'promotion' && m.place !== 'trash';
+    case 'important': return m.place === 'inbox' && m.ai_category !== 'promotion' && m.folder == null;
     case 'archive': return m.place === 'archive';
     case 'sent': return m.place === 'sent';
     case 'starred': return m.is_starred;
@@ -258,13 +256,13 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
 
   counts: (): Counts => ({
     inbox: MAIL.filter((m) => m.place === 'inbox').length,
-    inbox_unread: unread('important') + unread('other'),
+    inbox_unread: unread('important'),
     spam: 0,
     trash: MAIL.filter((m) => m.place === 'trash').length,
     drafts: 0,
     starred: MAIL.filter((m) => m.is_starred).length,
     important_unread: unread('important'),
-    other_unread: unread('other'),
+    other_unread: 0,
     promotions_unread: 0,
   }),
   list_messages: ({ view, query, limit, offset }) => {

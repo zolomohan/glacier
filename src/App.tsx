@@ -174,7 +174,7 @@ export default function App() {
       if (report.triage_error && !quiet) toastError(`Claude couldn't sort new mail: ${report.triage_error}`);
       else if (report.promotions > 0 || report.filed > 0) {
         const bits = [
-          report.promotions > 0 && `archived ${report.promotions.toLocaleString()} promotion${report.promotions === 1 ? '' : 's'}`,
+          report.promotions > 0 && `moved ${report.promotions.toLocaleString()} email${report.promotions === 1 ? '' : 's'} to Junk`,
           report.filed > 0 && `filed ${report.filed.toLocaleString()} into your folders`,
         ].filter(Boolean);
         toast(`Claude ${bits.join(' and ')}`);

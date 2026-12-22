@@ -1810,6 +1810,8 @@ pub async fn set_category(
     let Some(to) = crate::triage::Category::parse(&category) else {
         return Err(format!("Unknown category {category}"));
     };
+    // Two ways now: important or junk. The old middle bucket means important.
+    let to = if to == crate::triage::Category::Promotion { to } else { crate::triage::Category::Important };
     let current = { state.db.lock().unwrap().triage_of(session.account_id, &message_id) };
     let Some((from, sender, subject)) = current.map_err(|e| format!("{e:#}"))? else {
         return Err("That message isn't in the local mailbox.".into());
@@ -1818,32 +1820,44 @@ pub async fn set_category(
     let was_promotion = from == Some(crate::triage::Category::Promotion);
     let is_promotion = to == crate::triage::Category::Promotion;
 
-    if is_promotion != was_promotion {
-        let label_id = match session.gmail.ensure_label(crate::gmail::PROMOTIONS_LABEL).await {
-            Ok(id) => id,
-            Err(e) => return fail(e),
-        };
-        let result = if is_promotion {
-            session
-                .gmail
-                .modify_message(&message_id, &[&label_id], &[label::INBOX])
-                .await
-        } else {
-            session
-                .gmail
-                .modify_message(&message_id, &[label::INBOX], &[&label_id])
-                .await
-        };
-        if let Err(e) = result {
+    if is_promotion && !was_promotion {
+        // Into Junk/Promotions, the same as triage files it.
+        let ids = [message_id.clone()];
+        if let Err(e) = crate::sync::junk_promotions(&session.gmail, &state.db, session.account_id, &ids, false).await {
+            return fail(e);
+        }
+    } else if was_promotion && !is_promotion {
+        // Back to the inbox, out of every promotions label and out of the
+        // section of Junk it was filed in.
+        let mut remove = Vec::new();
+        for name in [crate::gmail::PROMOTIONS_LABEL, crate::gmail::OLD_PROMOTIONS_LABEL] {
+            match session.gmail.ensure_label(name).await {
+                Ok(id) => remove.push(id),
+                Err(e) => return fail(e),
+            }
+        }
+        let filed = { state.db.lock().unwrap().message_folder(session.account_id, &message_id) };
+        if let Ok(Some((name, label_id))) = filed {
+            if name.starts_with(crate::gmail::JUNK_PREFIX) && !remove.contains(&label_id) {
+                remove.push(label_id);
+            }
+        }
+        let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+        if let Err(e) = session.gmail.modify_message(&message_id, &[label::INBOX], &remove).await {
+            return fail(e);
+        }
+        let db = state.db.lock().unwrap();
+        let undone = db
+            .apply_labels(session.account_id, &message_id, &[label::INBOX], &remove)
+            .and_then(|_| db.set_message_folder(session.account_id, &message_id, None))
+            .and_then(|_| db.set_in_inbox(session.account_id, &message_id, true));
+        if let Err(e) = undone {
             return fail(e);
         }
     }
 
     let db = state.db.lock().unwrap();
     let result = (|| -> Result<Correction> {
-        if is_promotion != was_promotion {
-            db.set_in_inbox(session.account_id, &message_id, !is_promotion)?;
-        }
         db.set_category(session.account_id, &message_id, to.as_str())?;
         let times = if from == Some(to) {
             0
@@ -1876,11 +1890,12 @@ pub async fn set_sender_category(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    if let Some(c) = category.as_deref() {
-        if crate::triage::Category::parse(c).is_none() {
-            return Err(format!("Unknown category {c}"));
-        }
-    }
+    let category = match category.as_deref().map(|c| (c, crate::triage::Category::parse(c))) {
+        None => None,
+        Some((c, None)) => return Err(format!("Unknown category {c}")),
+        Some((_, Some(crate::triage::Category::Promotion))) => Some("promotion".to_string()),
+        Some((_, Some(_))) => Some("important".to_string()),
+    };
     let Some(address) = Address::parse(&email) else {
         return Err(format!("{email} isn't an email address."));
     };

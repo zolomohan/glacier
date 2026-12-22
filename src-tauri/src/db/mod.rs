@@ -701,6 +701,19 @@ impl Db {
         Ok(())
     }
 
+    /// The folder a message is filed in, as (name, Gmail label id).
+    pub fn message_folder(&self, account_id: i64, gmail_message_id: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT f.name, f.gmail_label_id FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.account_id = ?1 AND m.gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub fn list_folders(&self, account_id: i64) -> Result<Vec<Folder>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.name, f.gmail_label_id,
@@ -1400,7 +1413,7 @@ impl Db {
         // folder is the only thing that knows it has been moved out of the way.
         let predicate = match view {
             View::Inbox => INBOX.to_string(),
-            View::Important => format!("{INBOX} AND COALESCE(m.ai_category, 'important') NOT IN ('everyday', 'promotion')"),
+            View::Important => format!("{INBOX} AND COALESCE(m.ai_category, 'important') <> 'promotion'"),
             View::Other => format!("{INBOX} AND m.ai_category = 'everyday'"),
             View::Promotions => "m.ai_category = 'promotion' AND m.folder_id IS NULL
                  AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'"
@@ -1884,6 +1897,21 @@ impl Db {
 
     /// Keeps the cached labels in step with an inbox move made in Gmail, so
     /// the screens update without waiting for a full re-import.
+    /// Promotions archived with no folder: sorted before promotions moved
+    /// under Junk.
+    pub fn unfiled_promotions(&self, account_id: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT gmail_message_id FROM messages
+             WHERE account_id = ?1 AND ai_category = 'promotion' AND folder_id IS NULL
+               AND label_ids NOT LIKE '%\"INBOX\"%'
+               AND label_ids NOT LIKE '%\"TRASH\"%' AND label_ids NOT LIKE '%\"SPAM\"%'",
+        )?;
+        let ids = stmt
+            .query_map(params![account_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(ids)
+    }
+
     pub fn set_in_inbox(&self, account_id: i64, gmail_message_id: &str, in_inbox: bool) -> Result<()> {
         let raw: Option<String> = self
             .conn
@@ -2219,6 +2247,19 @@ fn migrate(conn: &Connection) -> Result<()> {
          )",
         [],
     )?;
+    // Triage used to have a middle bucket, "everyday", shown as Other. Mail is
+    // now important or junk. Mail in Other goes back to untriaged, which shows
+    // as important and lets the next sync sort it again; a sender the user
+    // pinned to Other is pinned to important. Nothing new is ever "everyday",
+    // so this does nothing after the first run.
+    conn.execute("UPDATE senders SET ai_override = 'important' WHERE ai_override = 'everyday'", [])?;
+    conn.execute("UPDATE triage_corrections SET to_category = 'important' WHERE to_category = 'everyday'", [])?;
+    conn.execute(
+        "UPDATE messages SET ai_category = NULL, ai_kind = NULL, ai_reason = NULL,
+             ai_confidence = NULL, triaged_at = NULL
+         WHERE ai_category = 'everyday'",
+        [],
+    )?;
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_messages_triage
              ON messages (account_id, ai_category, received_at DESC)",
@@ -2348,20 +2389,45 @@ mod tests {
         db.set_in_inbox(account, "msg-shop@example.com-1001", false).unwrap();
         db.set_triage(account, "msg-news@example.com-1002", "everyday", None, None, None).unwrap();
 
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 1);
-        assert_eq!(db.view_count(account, View::Other).unwrap(), 1);
+        // Mail from the old middle bucket shows as important.
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 1);
         // An archived promotion lives under Promotions, not in Archive too.
         assert_eq!(db.view_count(account, View::Archive).unwrap(), 0);
         assert_eq!(db.untriaged(account, 0, 100).unwrap().len(), 1);
+        // On the next start it goes back to untriaged, to be sorted again.
+        migrate(&db.conn).unwrap();
+        assert_eq!(db.untriaged(account, 0, 100).unwrap().len(), 2);
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
         let promo = db.list_messages(account, View::Promotions, None, false, 10, 0).unwrap();
         assert_eq!(promo[0].ai_reason.as_deref(), Some("Sale"));
 
         // Rescued: back in the inbox, and important.
         db.set_in_inbox(account, "msg-shop@example.com-1001", true).unwrap();
         db.set_category(account, "msg-shop@example.com-1001", "important").unwrap();
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 0);
+    }
+
+    #[test]
+    fn promotions_sorted_before_junk_are_found_to_move() {
+        let (db, account) = db();
+        record(&db, account, "shop@example.com", "t1", 1000, Placement::Inbox);
+        record(&db, account, "deals@example.com", "t2", 1001, Placement::Inbox);
+        record(&db, account, "friend@example.com", "t3", 1002, Placement::Inbox);
+        for id in ["msg-shop@example.com-1000", "msg-deals@example.com-1001"] {
+            db.set_triage(account, id, "promotion", None, None, None).unwrap();
+            db.set_in_inbox(account, id, false).unwrap();
+        }
+        assert_eq!(db.unfiled_promotions(account).unwrap().len(), 2);
+
+        // Once filed under Junk/Promotions, there's nothing left to move.
+        let folder = db.upsert_folder(account, crate::gmail::PROMOTIONS_LABEL, "Label_9").unwrap();
+        db.set_message_folder(account, "msg-shop@example.com-1000", Some(folder)).unwrap();
+        assert_eq!(db.unfiled_promotions(account).unwrap(), vec!["msg-deals@example.com-1001".to_string()]);
+        // A promotion still in the inbox (rescued, or not yet archived) stays.
+        db.set_in_inbox(account, "msg-deals@example.com-1001", true).unwrap();
+        assert!(db.unfiled_promotions(account).unwrap().is_empty());
     }
 
     #[test]

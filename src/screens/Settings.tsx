@@ -250,7 +250,7 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
                     toast(
                       r.triaged === 0
                         ? 'Everything from the last 30 days is already sorted'
-                        : `Sorted ${r.triaged.toLocaleString()} emails, ${r.promotions.toLocaleString()} of them promotions`,
+                        : `Sorted ${r.triaged.toLocaleString()} emails, ${r.promotions.toLocaleString()} of them to Junk`,
                     );
                     await onChanged();
                   })

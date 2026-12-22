@@ -8,18 +8,14 @@ import { Reader, type ReaderEmail } from '../components/Reader';
 import { api, errorText, JUNK_PREFIX, when, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
 import { toast, toastError } from '../lib/toasts';
 
-export type MailView = 'important' | 'other' | 'promotions' | 'archive' | 'sent';
+export type MailView = 'important' | 'archive' | 'sent';
 
 const TITLES: Record<MailView, string> = {
   important: 'Important',
-  other: 'Other',
-  promotions: 'Promotions',
   archive: 'Archive',
   sent: 'Sent',
 };
 const VIEWS = Object.keys(TITLES) as MailView[];
-/** What Claude sorts new mail between: these stand side by side as tabs. */
-const SORTED: MailView[] = ['important', 'other', 'promotions'];
 
 export const toReader = (m: MessageSummary): ReaderEmail => ({
   id: m.gmail_message_id,
@@ -98,10 +94,10 @@ export function Mailbox({
 
   const junk = folder?.name.startsWith(JUNK_PREFIX) ?? false;
   const title = folder ? (junk ? folder.name.slice(JUNK_PREFIX.length) : folder.name) : TITLES[key as MailView] ?? key;
-  const tabs = searching ? VIEWS : SORTED.includes(key as MailView) ? SORTED : null;
+  const tabs = searching ? VIEWS : null;
   const tabCount: Partial<Record<MailView, number>> = searching
     ? {}
-    : { important: counts?.important_unread, other: counts?.other_unread };
+    : { important: counts?.important_unread };
   const unread = messages?.filter((m) => m.is_unread).length ?? 0;
 
   const stopFiling = async () => {

@@ -63,7 +63,7 @@ Use it for any question about what's in the mailbox. Combine filters freely.",
                 "type": "object",
                 "properties": {
                     "about": { "type": "string", "description": "A few words on what you're looking for, shown to the user, e.g. \"unread mail from people\"." },
-                    "box": { "type": "string", "enum": ["important", "other", "promotions", "inbox", "archive", "sent", "trash", "any"], "description": "Where to look. important/other/promotions are the triage buckets; inbox is all three's inbox mail. Defaults to inbox." },
+                    "box": { "type": "string", "enum": ["important", "junk", "inbox", "archive", "sent", "trash", "any"], "description": "Where to look. important is the inbox Claude kept; junk is every section of Junk (use folder for one section); inbox is everything still in the inbox. Defaults to inbox." },
                     "unread_only": { "type": "boolean" },
                     "starred_only": { "type": "boolean" },
                     "from": { "type": "string", "description": "Part of the sender's name, address or domain." },
@@ -99,7 +99,7 @@ Use it for any question about what's in the mailbox. Combine filters freely.",
         }),
         json!({
             "name": "mailbox_overview",
-            "description": "How many emails are unread in Important, Other and Promotions, how many are waiting in the inbox, and who has sent the most unread mail lately.",
+            "description": "How many emails are unread in Important and in Junk, how many are waiting in the inbox, and who has sent the most unread mail lately.",
             "input_schema": { "type": "object", "properties": {} }
         }),
         json!({
@@ -138,13 +138,13 @@ fn write_tools() -> Vec<Value> {
         }),
         json!({
             "name": "move_emails",
-            "description": "Move emails between the triage buckets. Moving to promotion archives them; moving out of promotion puts them back in the inbox. Each move teaches the triage the user's taste.",
-            "input_schema": { "type": "object", "properties": { "ids": ids_schema("The emails' ids."), "category": { "type": "string", "enum": ["important", "everyday", "promotion"] } }, "required": ["ids", "category"] }
+            "description": "Move emails between Important and Junk. Moving to junk files them under Junk/Promotions, out of the inbox (to put them in another section of Junk, use a Junk folder instead); moving to important puts them back in the inbox. Each move teaches the triage the user's taste.",
+            "input_schema": { "type": "object", "properties": { "ids": ids_schema("The emails' ids."), "category": { "type": "string", "enum": ["important", "junk"] } }, "required": ["ids", "category"] }
         }),
         json!({
             "name": "always_treat_sender",
-            "description": "From now on, always put this sender's mail in one bucket without asking Claude. category null hands them back to Claude.",
-            "input_schema": { "type": "object", "properties": { "email": { "type": "string" }, "category": { "type": ["string", "null"], "enum": ["important", "everyday", "promotion", null] } }, "required": ["email", "category"] }
+            "description": "From now on, always treat this sender's mail as important or as junk, without asking Claude. category null hands them back to Claude.",
+            "input_schema": { "type": "object", "properties": { "email": { "type": "string" }, "category": { "type": ["string", "null"], "enum": ["important", "junk", null] } }, "required": ["email", "category"] }
         }),
         json!({
             "name": "block_sender",
@@ -253,9 +253,10 @@ const INBOX: &str = "m.placement = 'inbox' AND m.folder_id IS NULL
 
 fn box_predicate(b: &str) -> Result<String> {
     Ok(match b {
-        "important" => format!("{INBOX} AND COALESCE(m.ai_category, 'important') NOT IN ('everyday', 'promotion')"),
-        "other" => format!("{INBOX} AND m.ai_category = 'everyday'"),
-        "promotions" => "m.ai_category = 'promotion' AND m.label_ids NOT LIKE '%\"TRASH\"%'".into(),
+        "important" => format!("{INBOX} AND COALESCE(m.ai_category, 'important') <> 'promotion'"),
+        "junk" | "promotions" => "m.folder_id IN (SELECT f.id FROM folders f WHERE f.name LIKE 'Junk/%')
+             AND m.label_ids NOT LIKE '%\"TRASH\"%'"
+            .into(),
         "inbox" => INBOX.into(),
         "archive" => "m.label_ids NOT LIKE '%\"INBOX\"%' AND m.label_ids NOT LIKE '%\"TRASH\"%'
              AND m.label_ids NOT LIKE '%\"SPAM\"%' AND m.label_ids NOT LIKE '%\"SENT\"%'"
@@ -374,8 +375,7 @@ fn overview(db: &Db, account_id: i64) -> Result<Value> {
         .collect();
     Ok(json!({
         "important_unread": unread("important")?,
-        "other_unread": unread("other")?,
-        "promotions_unread": unread("promotions")?,
+        "junk_unread": unread("junk")?,
         "in_inbox": count(INBOX.to_string())?,
         "not_yet_triaged": count(format!("{INBOX} AND m.ai_category IS NULL"))?,
         "top_unread_senders": senders,
@@ -569,8 +569,8 @@ fn plural(n: usize, one: &str) -> String {
 fn category_name(c: &str) -> &str {
     match c {
         "important" => "Important",
-        "everyday" => "Other",
-        "promotion" => "Promotions",
+        "everyday" => "Important",
+        "promotion" | "junk" => "Junk",
         _ => c,
     }
 }
@@ -860,7 +860,7 @@ fn system_prompt(account: &str) -> String {
     format!(
         "You are Glacier, the email assistant in a desktop mail app. You work in {account}'s Gmail through the tools here; this chat is the main way they use their email.
 
-Every new email is triaged by Claude into three buckets: important (shown first), everyday (shown under Other, still in the inbox) and promotion (archived, kept under Promotions). find_emails returns each email's bucket and a one-line reason.
+Every new email is triaged by Claude one of two ways: important (stays in the inbox) or junk (archived out of the inbox into a section of Junk: Junk/Promotions, Junk/Newsletters, Junk/Notifications or Junk/Social, unless a Junk rule of the user's claims it first). When unsure, triage keeps it important. Nothing is ever deleted. find_emails returns each email's bucket (\"promotion\" means junk) and a one-line reason.
 
 How to work:
 - A message may come with a block headed \"Emails the user picked:\": emails they selected in the app, one per line, id first. \"This\" and \"these\" mean those emails.
@@ -1412,7 +1412,7 @@ mod tests {
         for (i, (from, subject, cat)) in [
             ("ana@friends.example", "Dinner Friday?", Some("important")),
             ("deals@shop.example", "50% off everything", Some("promotion")),
-            ("receipts@store.example", "Your receipt", Some("everyday")),
+            ("receipts@store.example", "Your receipt", Some("important")),
             ("new@person.example", "Hello", None),
         ]
         .iter()
@@ -1432,6 +1432,8 @@ mod tests {
                 )
                 .unwrap();
         }
+        let junk = db.upsert_folder(account, crate::gmail::PROMOTIONS_LABEL, "Label_1").unwrap();
+        db.set_message_folder(account, "m1", Some(junk)).unwrap();
         (db, account)
     }
 
@@ -1440,8 +1442,8 @@ mod tests {
         let (db, account) = seeded();
         let v = find_emails(&db, account, &json!({ "about": "x", "box": "important" })).unwrap();
         // Untriaged mail counts as important until Claude has looked.
-        assert_eq!(v["total"], 2);
-        let v = find_emails(&db, account, &json!({ "about": "x", "box": "promotions" })).unwrap();
+        assert_eq!(v["total"], 3);
+        let v = find_emails(&db, account, &json!({ "about": "x", "box": "junk" })).unwrap();
         assert_eq!(v["emails"][0]["subject"], "50% off everything");
         let v = find_emails(&db, account, &json!({ "about": "x", "from": "ANA" })).unwrap();
         assert_eq!(v["total"], 1);
@@ -1454,9 +1456,8 @@ mod tests {
     fn the_overview_counts_unread_by_bucket() {
         let (db, account) = seeded();
         let v = overview(&db, account).unwrap();
-        assert_eq!(v["important_unread"], 2);
-        assert_eq!(v["other_unread"], 1);
-        assert_eq!(v["promotions_unread"], 1);
+        assert_eq!(v["important_unread"], 3);
+        assert_eq!(v["junk_unread"], 1);
         assert_eq!(v["not_yet_triaged"], 1);
     }
 
@@ -1469,8 +1470,8 @@ mod tests {
         let p = describe(&db, account, "t2".into(), "send_reply".into(), &json!({ "id": "m0", "body": "Yes!" }));
         assert_eq!(p.body.as_deref(), Some("Yes!"));
         assert_eq!(p.emails[0].subject, "Dinner Friday?");
-        let p = describe(&db, account, "t3".into(), "move_emails".into(), &json!({ "ids": ["m2"], "category": "everyday" }));
-        assert_eq!(p.title, "Move 1 email to Other");
+        let p = describe(&db, account, "t3".into(), "move_emails".into(), &json!({ "ids": ["m2"], "category": "junk" }));
+        assert_eq!(p.title, "Move 1 email to Junk");
     }
 
     #[test]

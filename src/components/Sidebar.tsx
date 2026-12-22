@@ -5,7 +5,7 @@ import { MenuList, Popover } from './Popover';
 import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
 
 /** Where the app is: the agent's page, a mail screen, search, or a folder by id. */
-export type Route = 'chat' | 'search' | 'important' | 'other' | 'promotions' | 'archive' | 'sent' | `folder:${number}`;
+export type Route = 'chat' | 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
 
 export const folderRoute = (id: number): Route => `folder:${id}`;
 export const folderOf = (route: Route): number | null =>
@@ -76,8 +76,6 @@ export function Sidebar({
       <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
           {item('important', 'Important', 'inbox', counts?.important_unread)}
-          {item('other', 'Other', 'mail', counts?.other_unread)}
-          {item('promotions', 'Promotions', 'megaphone')}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
           {item('chat', 'Agent', 'mouse-pointer-2')}

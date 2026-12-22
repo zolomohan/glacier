@@ -4,17 +4,18 @@ import { invoke } from '@tauri-apps/api/core';
  *  a browser, where every command would fail. */
 export const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-/** Claude's triage buckets. */
+/** Claude's triage: important, or junk ('promotion', its older name).
+ *  'everyday' was the old Other bucket and now reads as important. */
 export type Category = 'important' | 'everyday' | 'promotion';
 
 export const CATEGORY_LABEL: Record<Category, string> = {
   important: 'Important',
-  everyday: 'Other',
-  promotion: 'Promotions',
+  everyday: 'Important',
+  promotion: 'Junk',
 };
 
 /** The mail screens. A folder or Junk section is one of the user's labels. */
-export type View = 'important' | 'other' | 'promotions' | 'archive' | 'sent' | 'starred' | 'trash' | { folder: number };
+export type View = 'important' | 'archive' | 'sent' | 'starred' | 'trash' | { folder: number };
 
 export interface AccountInfo {
   email: string;

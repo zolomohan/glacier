@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::ai::{self, Credential};
 use crate::db::{Db, MessageRecord};
-use crate::gmail::{label, GmailClient, Message, PROMOTIONS_LABEL};
+use crate::gmail::{label, GmailClient, Message, OLD_PROMOTIONS_LABEL, PROMOTIONS_LABEL};
 use crate::model::{GatekeeperMode, Placement, Reason, SenderStatus};
 use crate::triage::{self, Category, Example, RuleHint, TriageInput};
 use crate::trust;
@@ -693,11 +693,18 @@ impl SyncEngine {
         if self.claude.is_none() {
             return;
         }
+        // Promotions sorted before they lived under Junk move there now.
+        if !self.dry_run {
+            match self.move_old_promotions().await {
+                Ok(n) => report.promotions += n,
+                Err(e) => tracing::warn!("moving promotions into Junk: {e:#}"),
+            }
+        }
         let since = crate::db::now_ms() - TRIAGE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
         match self.triage(since, TRIAGE_LIMIT).await {
             Ok(t) => {
                 report.triaged = t.triaged;
-                report.promotions = t.promotions;
+                report.promotions += t.promotions;
             }
             Err(e) => {
                 tracing::warn!("triage: {e:#}");
@@ -744,6 +751,7 @@ impl SyncEngine {
         let mut inputs = Vec::new();
         for row in rows {
             if let Some(c) = row.sender_override.as_deref().and_then(Category::parse) {
+                let c = if c == Category::Promotion { c } else { Category::Important };
                 settled.push((row.gmail_message_id, c));
             } else if row.explicit_allow {
                 settled.push((row.gmail_message_id, Category::Important));
@@ -773,14 +781,15 @@ impl SyncEngine {
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
 
-        let mut promotions: Vec<String> = Vec::new();
+        // Junk, with the section of Junk each one goes in.
+        let mut promotions: Vec<(String, String)> = Vec::new();
         let triaged = settled.len() + verdicts.len();
         {
             let db = self.db.lock().unwrap();
             for (id, c) in &settled {
                 db.set_triage(self.account_id, id, c.as_str(), None, None, None)?;
                 if *c == Category::Promotion {
-                    promotions.push(id.clone());
+                    promotions.push((id.clone(), PROMOTIONS_LABEL.to_string()));
                 }
             }
             for (v, c) in &verdicts {
@@ -796,7 +805,7 @@ impl SyncEngine {
                     confidence.as_deref(),
                 )?;
                 if *c == Category::Promotion {
-                    promotions.push(v.id.clone());
+                    promotions.push((v.id.clone(), v.junk_folder()));
                 }
             }
         }
@@ -824,7 +833,7 @@ impl SyncEngine {
                 .filter(|id| !keep.contains(id))
                 .collect();
             // Already out of the inbox as promotions; the folder is their home now.
-            promotions.retain(|id| !move_out.contains(id) && !keep.contains(id));
+            promotions.retain(|(id, _)| !move_out.contains(id) && !keep.contains(id));
             if !self.dry_run {
                 file_into(&self.gmail, &self.db, self.account_id, &move_out, rule.folder_id, &rule.gmail_label_id, false).await?;
                 file_into(&self.gmail, &self.db, self.account_id, &keep, rule.folder_id, &rule.gmail_label_id, true).await?;
@@ -842,24 +851,30 @@ impl SyncEngine {
 
     /// Takes promotions out of the inbox in Gmail and files them under the
     /// Promotions label. Archived, never trashed: each one can be put back.
-    async fn archive_promotions(&self, ids: &[String]) -> Result<()> {
-        if ids.is_empty() {
+    async fn archive_promotions(&self, junk: &[(String, String)]) -> Result<()> {
+        if junk.is_empty() {
             return Ok(());
         }
-        if !self.dry_run {
-            let label_id = self.gmail.ensure_label(PROMOTIONS_LABEL).await?;
-            self.gmail
-                .batch_modify(ids, &[&label_id], &[label::INBOX])
-                .await
-                .context("archiving promotions in Gmail")?;
-        } else {
-            tracing::info!("dry run: would archive {} promotions", ids.len());
+        if self.dry_run {
+            tracing::info!("dry run: would file {} as junk", junk.len());
+            return Ok(());
         }
-        let db = self.db.lock().unwrap();
-        for id in ids {
-            db.set_in_inbox(self.account_id, id, false)?;
+        let mut by_section: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        for (id, section) in junk {
+            by_section.entry(section.as_str()).or_default().push(id.clone());
+        }
+        for (section, ids) in by_section {
+            junk_into(&self.gmail, &self.db, self.account_id, &ids, section, false).await?;
         }
         Ok(())
+    }
+
+    /// Promotions sorted before they lived under Junk (archived with no
+    /// folder), moved into Junk/Promotions. Returns how many moved.
+    async fn move_old_promotions(&self) -> Result<usize> {
+        let ids = { self.db.lock().unwrap().unfiled_promotions(self.account_id)? };
+        junk_promotions(&self.gmail, &self.db, self.account_id, &ids, true).await?;
+        Ok(ids.len())
     }
 
     async fn gatekeeper_label(&self) -> Result<String> {
@@ -870,6 +885,54 @@ impl SyncEngine {
         *self.gatekeeper_label_id.lock().unwrap() = Some(id.clone());
         Ok(id)
     }
+}
+
+/// Files promotions under Junk/Promotions: out of the inbox, labelled in
+/// Gmail so the phone shows them there too. `migrate` also takes off the
+/// label promotions had before they moved into Junk.
+pub async fn junk_promotions(
+    gmail: &GmailClient,
+    db: &Arc<Mutex<Db>>,
+    account_id: i64,
+    ids: &[String],
+    migrate: bool,
+) -> Result<()> {
+    junk_into(gmail, db, account_id, ids, PROMOTIONS_LABEL, migrate).await
+}
+
+/// Files junk under one section of Junk (a label like "Junk/Newsletters"),
+/// the same way `junk_promotions` does.
+pub async fn junk_into(
+    gmail: &GmailClient,
+    db: &Arc<Mutex<Db>>,
+    account_id: i64,
+    ids: &[String],
+    section: &str,
+    migrate: bool,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let label_id = gmail.ensure_label(section).await?;
+    let folder_id = { db.lock().unwrap().upsert_folder(account_id, section, &label_id)? };
+    let old = if migrate { Some(gmail.ensure_label(OLD_PROMOTIONS_LABEL).await?) } else { None };
+    let mut remove: Vec<&str> = vec![label::INBOX];
+    if let Some(old) = &old {
+        remove.push(old);
+    }
+    for chunk in ids.chunks(500) {
+        gmail
+            .batch_modify(chunk, &[&label_id], &remove)
+            .await
+            .context("filing promotions under Junk in Gmail")?;
+        let db = db.lock().unwrap();
+        for id in chunk {
+            db.set_in_inbox(account_id, id, false)?;
+            db.apply_labels(account_id, id, &[&label_id], &remove)?;
+            db.set_message_folder(account_id, id, Some(folder_id))?;
+        }
+    }
+    Ok(())
 }
 
 /// Marks a sender trusted and returns their message ids so the caller can put

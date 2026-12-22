@@ -21,8 +21,7 @@ export interface ReaderEmail {
 
 const MOVES: { to: Category; icon: string }[] = [
   { to: 'important', icon: 'inbox' },
-  { to: 'everyday', icon: 'mail' },
-  { to: 'promotion', icon: 'megaphone' },
+  { to: 'promotion', icon: 'ban' },
 ];
 
 /**
@@ -128,7 +127,7 @@ export function Reader({
             <IconButton icon="inbox" label="Move to…" onClick={() => setMoveOpen((o) => !o)} />
             {moveOpen && (
               <div className="reader-move-menu">
-                {MOVES.filter((m) => m.to !== email.category).map((m) => (
+                {MOVES.filter((m) => m.to !== (email.category === 'promotion' ? 'promotion' : 'important')).map((m) => (
                   <button
                     key={m.to}
                     onClick={() =>

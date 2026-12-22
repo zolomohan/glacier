@@ -32,7 +32,11 @@ pub mod label {
 pub const GATEKEEPER_LABEL: &str = "Gatekeeper";
 /// Where Claude files the promotions it archives. A real Gmail label, so they
 /// can be found on the phone and in the web client too.
-pub const PROMOTIONS_LABEL: &str = "Glacier/Promotions";
+/// Where promotions go: a section of Junk, like the ones the user makes.
+pub const PROMOTIONS_LABEL: &str = "Junk/Promotions";
+/// Where promotions went before they became part of Junk. Mail still under
+/// it is moved across on the next sync.
+pub const OLD_PROMOTIONS_LABEL: &str = "Glacier/Promotions";
 /// Junk is a set of labels under this prefix, one per kind of discarded
 /// mail, rather than Gmail's one Spam heap that empties itself after 30 days.
 pub const JUNK_PREFIX: &str = "Junk/";
@@ -255,7 +259,7 @@ impl Label {
     /// Whether this is one of the user's own labels, and not the one this app
     /// puts on held mail — that is machinery, not a folder they made.
     pub fn is_user_folder(&self) -> bool {
-        self.label_type == "user" && self.name != GATEKEEPER_LABEL && self.name != PROMOTIONS_LABEL
+        self.label_type == "user" && self.name != GATEKEEPER_LABEL && self.name != OLD_PROMOTIONS_LABEL
     }
 }
 

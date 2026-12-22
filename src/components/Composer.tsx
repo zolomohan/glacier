@@ -239,7 +239,7 @@ function EmailPicker({ disabled }: { disabled: boolean }) {
     const t = window.setTimeout(async () => {
       try {
         const opts = { query: query.trim() || undefined, limit: PICK };
-        const lists = await Promise.all((['important', 'other', 'archive'] as const).map((v) => api.listMessages(v, opts)));
+        const lists = await Promise.all((['important', 'archive'] as const).map((v) => api.listMessages(v, opts)));
         const unique = new Map(lists.flat().map((m) => [m.gmail_message_id, m]));
         if (live) setFound([...unique.values()].sort((a, b) => b.received_at - a.received_at).slice(0, PICK));
       } catch (e) {
