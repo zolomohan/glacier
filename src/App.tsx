@@ -317,7 +317,7 @@ export default function App() {
     try {
       await api.disconnectAccount(account.email);
       setAccount(await api.currentAccount());
-      newChat();
+      newChat({ quiet: true });
       setSettings(null);
       go('important');
     } catch (e) {

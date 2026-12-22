@@ -26,7 +26,7 @@ export function PanelHeader({ children, actions, plain }: { children: ReactNode;
   );
 }
 
-/** The foot of the window: the agent, one press away, and every past chat. */
+/** The foot of the window: the agent, one press away, and every saved chat. */
 export function Footer({
   status,
   agentOpen,
@@ -52,9 +52,9 @@ export function Footer({
         ref={history}
         className={`foot-history ${open ? 'is-open' : ''}`}
         onClick={() => setOpen((o) => !o)}
-        aria-label="Chat history"
+        aria-label="Saved chats"
         aria-expanded={open}
-        data-tip="Chat history"
+        data-tip="Saved chats"
       >
         <Icon name="history" size={14} strokeWidth={2.2} />
       </button>

@@ -84,6 +84,9 @@
 .agent-thread { max-width: var(--column); margin: 0 auto; padding: 20px 0 24px; }
 .agent-composer { flex-shrink: 0; width: 100%; max-width: calc(var(--column) + 24px); margin: 0 auto; padding: 0 12px 12px; }
 
+.save-chat.is-saved { color: var(--accent); }
+.save-chat.is-saved svg { fill: currentColor; }
+
 /* ------------------------------------------------------------ composer */
 .composer {
   display: flex;

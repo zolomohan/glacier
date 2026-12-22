@@ -6,7 +6,7 @@ import { ChatHistory } from '../components/ChatHistory';
 import { Composer } from '../components/Composer';
 import { Conversation, isFresh } from '../components/Conversation';
 import { PanelHeader } from '../components/Shell';
-import { ask, newChat, useChat } from '../lib/chat';
+import { ask, newChat, saveChat, unsaveChat, useChat } from '../lib/chat';
 import type { AiInfo, EmailRow } from '../lib/api';
 
 /** What the empty chat offers to start with. */
@@ -65,7 +65,18 @@ export function Chat({
         actions={
           <>
             {chat.chatId && (
-              <button className="round is-md" onClick={newChat} aria-label="New chat" data-tip="New chat" data-tip-key="⌘K">
+              <button
+                className={`round is-md save-chat ${chat.saved ? 'is-saved' : ''}`}
+                onClick={() => void (chat.saved ? unsaveChat() : saveChat())}
+                aria-label="Save chat"
+                aria-pressed={chat.saved}
+                data-tip={chat.saved ? 'Saved. Click to stop keeping it' : 'Save chat'}
+              >
+                <Icon name="bookmark" size={14} strokeWidth={2.2} />
+              </button>
+            )}
+            {chat.chatId && (
+              <button className="round is-md" onClick={() => newChat()} aria-label="New chat" data-tip="New chat" data-tip-key="⌘K">
                 <Icon name="square-pen" size={14} strokeWidth={2.2} />
               </button>
             )}
