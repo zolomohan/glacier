@@ -5,7 +5,7 @@ import { Avatar } from '../components/ChatParts';
 import { PanelHeader } from '../components/Shell';
 import type { Route } from '../components/Sidebar';
 import { Reader, type ReaderEmail } from '../components/Reader';
-import { api, errorText, JUNK_PREFIX, when, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
+import { api, CODES_FOLDER, errorText, JUNK_PREFIX, when, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
 import { toast, toastError } from '../lib/toasts';
 
 export type MailView = 'important' | 'archive' | 'sent';
@@ -213,6 +213,11 @@ export function Mailbox({
               <Button size="sm" onClick={stopFiling}>
                 Stop filing
               </Button>
+            </div>
+          )}
+          {folder?.name === CODES_FOLDER && !searching && (
+            <div className="mail-rule">
+              <p>One-time codes and verification emails. Each one moves to Junk → Codes 3 days after it arrives.</p>
             </div>
           )}
           {error && <p className="mail-error">{error}</p>}

@@ -154,7 +154,7 @@ pub fn clean_path(raw: &str, existing: &[String]) -> Option<String> {
     let upper = path.to_ascii_uppercase();
     if is_junk(&path)
         || upper.starts_with("JUNK")
-        || ["INBOX", "SENT", "TRASH", "SPAM", "DRAFT", "DRAFTS", "STARRED", "IMPORTANT", "UNREAD", "GLACIER"]
+        || ["INBOX", "SENT", "TRASH", "SPAM", "DRAFT", "DRAFTS", "STARRED", "IMPORTANT", "UNREAD", "GLACIER", "CODES"]
             .contains(&parts[0].to_ascii_uppercase().as_str())
     {
         return None;
@@ -291,6 +291,7 @@ mod tests {
         assert_eq!(clean_path("Travel/Flights/IndiGo", &existing).as_deref(), Some("Travel/Flights"));
         assert_eq!(clean_path("Junk/Promotions", &existing), None);
         assert_eq!(clean_path("INBOX", &existing), None);
+        assert_eq!(clean_path("Codes", &existing), None);
         assert_eq!(clean_path(" / ", &existing), None);
     }
 

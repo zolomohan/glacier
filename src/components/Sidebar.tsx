@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Icon } from './Icon';
 import { CardArt } from './Mark';
 import { MenuList, Popover, type MenuEntry } from './Popover';
-import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type Provider, type SmartRule } from '../lib/api';
+import { CODES_FOLDER, JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type Provider, type SmartRule } from '../lib/api';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
 export type Route = 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
@@ -53,7 +53,8 @@ export function Sidebar({
   onMakeFolder: () => void;
 }) {
   const smart = new Set(rules.map((r) => r.folderId));
-  const own = folders.filter((f) => !f.name.startsWith(JUNK_PREFIX) && f.name !== 'Junk');
+  const codes = folders.find((f) => f.name === CODES_FOLDER);
+  const own = folders.filter((f) => !f.name.startsWith(JUNK_PREFIX) && f.name !== 'Junk' && f !== codes);
   const junk = folders.filter((f) => f.name.startsWith(JUNK_PREFIX));
   // Folders Claude keeps filled by a rule of the user's, apart from the
   // folders and subfolders it files mail into as it goes.
@@ -98,6 +99,7 @@ export function Sidebar({
       <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
           {item('important', 'Important', 'inbox', counts?.important_unread)}
+          {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'One-time codes and verification emails. Each moves to Junk after 3 days')}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
         </nav>

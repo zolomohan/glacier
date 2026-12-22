@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { toast } from './toasts';
 import { api, errorText, isDesktop, type ChatProgress, type ChatSummary, type EmailRow, type PendingChange } from './api';
 
 /**
@@ -14,7 +15,9 @@ import { api, errorText, isDesktop, type ChatProgress, type ChatSummary, type Em
  * When Claude wants to change something (archive, reply, file, make a
  * folder) the reply comes back with those changes `pending`. Each is applied
  * or declined here; once all have an answer the conversation carries on.
- * Every chat is saved after each reply, so it can be opened again.
+ *
+ * A chat is only kept if the user saves it. From then on it's saved after
+ * each reply; any other is gone once another chat takes its place.
  */
 
 /** How an email picked in a mail list is handed to a question: this line,
@@ -73,6 +76,8 @@ export interface Turn {
 interface State {
   chatId: string | null;
   title: string;
+  /** The user has saved this chat. */
+  saved: boolean;
   chats: ChatSummary[];
   selection: Selection | null;
   askingSelection: Selection | null;
@@ -145,6 +150,7 @@ let account = '';
 const EMPTY = {
   chatId: null,
   title: '',
+  saved: false,
   selection: null,
   askingSelection: null,
   messages: [],
@@ -252,13 +258,41 @@ async function send(messages: unknown[], fallback: unknown[], asking: string | n
 }
 
 async function persist() {
-  if (!state.chatId || state.messages.length === 0) return;
+  if (!state.saved || !state.chatId || state.messages.length === 0) return;
   try {
     await api.chatSave(account, state.chatId, state.title, state.messages, state.pending);
     await refreshChats();
   } catch (err) {
     set({ error: `The chat couldn't be saved: ${errorText(err)}` });
   }
+}
+
+/** The transcript as it was last sent, its question not answered yet. */
+let asked: unknown[] = [];
+
+/** Keeps the open chat, from here on. */
+export async function saveChat() {
+  if (!state.chatId || state.saved) return;
+  set({ saved: true });
+  remember(state.chatId);
+  if (!state.run) return persist();
+  // Mid-answer the question is kept; mid-change it waits for the reply.
+  if (state.asking) await api.chatSave(account, state.chatId, state.title, asked, []).then(refreshChats).catch(() => {});
+}
+
+/** Stops keeping the open chat. It stays on screen until another replaces it. */
+export async function unsaveChat() {
+  const id = state.chatId;
+  if (!id || !state.saved) return;
+  set({ saved: false });
+  remember(null);
+  try {
+    await api.chatDelete(id);
+  } catch (err) {
+    set({ saved: true, error: errorText(err) });
+    remember(id);
+  }
+  await refreshChats();
 }
 
 export async function refreshChats() {
@@ -284,13 +318,24 @@ function remember(id: string | null) {
   }
 }
 
-/** Turns to an account's chats, reopening the one that was last open there.
- *  A question still being answered in the account before is stopped. */
+/** Chats open in the accounts not on screen, saved or not, to go back to. */
+const parked = new Map<string, Partial<State>>();
+
+/** Turns to an account's chats: the one left open there, or at launch the
+ *  saved one that was last open. A question still being answered in the
+ *  account before is stopped, and waits in the composer for the way back. */
 export async function openAccountChats(email: string) {
   if (email === account) return;
   if (state.run) stop();
+  if (account && state.chatId) {
+    const { chatId, title, saved, messages, pending, asking } = state;
+    parked.set(account, { chatId, title, saved, messages, pending, returned: asking });
+  }
   account = email;
-  set({ ...EMPTY, chats: [] });
+  const left = parked.get(email);
+  parked.delete(email);
+  set({ ...EMPTY, chats: [], ...left });
+  if (left) return refreshChats();
   let id: string | null = null;
   try {
     // Kept without an account's name while there could only be one.
@@ -305,6 +350,20 @@ export async function openAccountChats(email: string) {
   }
   if (id && !state.chatId && state.messages.length === 0) await openChat(id);
   else await refreshChats();
+}
+
+/** Lets go of a disconnected account's chats. */
+export function forgetAccountChats(email: string) {
+  parked.delete(email);
+  if (email === account) {
+    newChat({ quiet: true });
+    account = '';
+  }
+  try {
+    localStorage.removeItem(`${LAST_KEY}:${email}`);
+  } catch {
+    /* nothing kept */
+  }
 }
 
 export async function openChat(id: string) {
@@ -329,10 +388,12 @@ export async function openChat(id: string) {
           ? last.content
           : ((last.content as { type?: string; text?: string }[]).find((b) => b.type === 'text' && !b.text?.startsWith(SELECTED))?.text ?? null);
     }
+    offerBack();
     remember(chat.id);
     set({
       chatId: chat.id,
       title: chat.title,
+      saved: true,
       messages,
       pending: chat.pending,
       decisions: {},
@@ -357,7 +418,7 @@ export async function renameChat(id: string, title: string) {
 
 export async function deleteChat(id: string) {
   await api.chatDelete(id);
-  if (id === state.chatId) newChat();
+  if (id === state.chatId) newChat({ quiet: true });
   await refreshChats();
 }
 
@@ -389,13 +450,12 @@ export async function ask(question: string) {
   const content = selection ? [{ type: 'text', text: q }, { type: 'text', text: selectionText(selection) }] : q;
   if (!state.chatId) {
     set({ chatId: crypto.randomUUID(), title: q.replace(/\s+/g, ' ').slice(0, 80) });
-    remember(state.chatId);
   }
   set({ selection: null, askingSelection: selection });
-  const asked = [...before, { role: 'user', content }];
-  // Saved before Claude answers, so a question survives the app quitting
-  // mid-answer: reopened, it comes back in the composer to send again.
-  void api.chatSave(account, state.chatId!, state.title, asked, []).then(refreshChats).catch(() => {});
+  asked = [...before, { role: 'user', content }];
+  // A saved chat is written before Claude answers, so a question survives
+  // the app quitting mid-answer: reopened, it comes back in the composer.
+  if (state.saved) void api.chatSave(account, state.chatId!, state.title, asked, []).then(refreshChats).catch(() => {});
   await send(asked, before, q);
 }
 
@@ -424,7 +484,26 @@ export function stop() {
   if (state.run) void api.chatStop(state.run).catch(() => {});
 }
 
-export function newChat() {
+/** A chat that was never saved is about to be replaced: for a moment it can
+ *  still be brought back. */
+function offerBack() {
+  if (state.saved || state.messages.length === 0) return;
+  const { chatId, title, messages, pending } = state;
+  const of = account;
+  toast('That chat wasn’t saved', {
+    action: {
+      label: 'Bring back',
+      run: () => {
+        if (state.run || of !== account) return;
+        newChat();
+        set({ chatId, title, messages, pending });
+      },
+    },
+  });
+}
+
+export function newChat({ quiet = false } = {}) {
+  if (!quiet) offerBack();
   if (state.run) stop();
   remember(null);
   set(EMPTY);

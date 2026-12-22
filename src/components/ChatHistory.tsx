@@ -6,7 +6,7 @@ import { deleteChat, openChat, refreshChats, renameChat, useChat } from '../lib/
 import { when } from '../lib/api';
 
 /**
- * Every chat kept, newest first: opened from the chat's title and from the
+ * Every saved chat, newest first: opened from the chat's title and from the
  * foot of the window. A chat can be renamed or deleted where it's listed.
  */
 export function ChatHistory({
@@ -46,9 +46,9 @@ export function ChatHistory({
 
   return (
     <>
-      <Popover open={open} onClose={onClose} anchor={anchor} side={side} width={320} label="Chat history">
+      <Popover open={open} onClose={onClose} anchor={anchor} side={side} width={320} label="Saved chats">
         {chat.chats.length === 0 ? (
-          <p className="menu-empty">No history</p>
+          <p className="menu-empty">No saved chats</p>
         ) : (
           <ul className="menu history">
             {chat.chats.map((c) => (

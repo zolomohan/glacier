@@ -15,7 +15,7 @@ import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
 import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type Provider, type SmartRule, type SyncProgress } from './lib/api';
-import { ask, bringEmails, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
+import { ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
 import { useMediaQuery } from './lib/media';
 import { ease } from './lib/motion';
 import { toast, toastError } from './lib/toasts';
@@ -381,6 +381,7 @@ export default function App() {
   const disconnect = async (gone: AccountInfo) => {
     try {
       await api.disconnectAccount(gone.email);
+      forgetAccountChats(gone.email);
       const left = await api.currentAccount();
       if (left) show(left);
       else setAccount(null);

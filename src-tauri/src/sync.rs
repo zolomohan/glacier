@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::ai::{self, Credential};
 use crate::db::{Db, MessageRecord};
-use crate::gmail::{label, GmailClient, Message, OLD_PROMOTIONS_LABEL, PROMOTIONS_LABEL};
+use crate::gmail::{label, GmailClient, Message, CODES_LABEL, JUNK_CODES_LABEL, OLD_PROMOTIONS_LABEL, PROMOTIONS_LABEL};
 use crate::icloud::IcloudClient;
 use crate::mail::MailClient;
 use crate::model::{GatekeeperMode, Placement, Reason, SenderStatus};
@@ -21,6 +21,8 @@ use crate::trust;
 /// Important view shows, until the user asks for a longer backfill.
 pub const TRIAGE_WINDOW_DAYS: i64 = 30;
 /// The most messages one sync will send to Claude.
+/// How long a code stays in Codes before it goes to Junk.
+const CODES_KEEP_DAYS: i64 = 3;
 /// Emails given a folder per sync, so a big mailbox is filed over a few.
 const FILING_LIMIT: i64 = 400;
 const TRIAGE_LIMIT: i64 = 1000;
@@ -765,6 +767,10 @@ impl SyncEngine {
             }
         }
         let since = crate::db::now_ms() - TRIAGE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+        // Codes sorted before they had a section of their own are sorted again.
+        if let Err(e) = self.db.lock().unwrap().retriage_security_once(self.account_id, since) {
+            tracing::warn!("re-sorting codes: {e:#}");
+        }
         match self.triage(since, TRIAGE_LIMIT).await {
             Ok(t) => {
                 report.triaged = t.triaged;
@@ -776,12 +782,48 @@ impl SyncEngine {
                 report.triage_error = Some(format!("{e:#}"));
             }
         }
+        // Codes three days old go to Junk.
+        if !self.dry_run {
+            match self.expire_codes().await {
+                Ok(n) => report.promotions += n,
+                Err(e) => tracing::warn!("moving old codes to Junk: {e:#}"),
+            }
+        }
         // Then folders: kept mail, new and old, a batch each sync until the
         // whole mailbox has a place.
         match self.file_into_folders(FILING_LIMIT).await {
             Ok(n) => report.filed += n,
             Err(e) => tracing::warn!("filing into folders: {e:#}"),
         }
+    }
+
+    /// Moves codes and verification mail older than three days from Codes to
+    /// Junk/Codes. Archived and relabelled, never deleted. Returns how many.
+    pub async fn expire_codes(&self) -> Result<usize> {
+        let codes = { self.db.lock().unwrap().folder_by_name(self.account_id, CODES_LABEL)? };
+        let Some((codes_id, _, codes_label)) = codes else {
+            return Ok(0);
+        };
+        let cutoff = crate::db::now_ms() - CODES_KEEP_DAYS * 24 * 60 * 60 * 1000;
+        let ids = { self.db.lock().unwrap().stale_in_folder(self.account_id, codes_id, &codes_label, cutoff)? };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let (junk_id, junk_label) = ensure_folder(&self.mail, &self.db, self.account_id, JUNK_CODES_LABEL).await?;
+        let remove = [label::INBOX, codes_label.as_str()];
+        for chunk in ids.chunks(500) {
+            self.mail
+                .batch_modify(chunk, &[&junk_label], &remove)
+                .await
+                .context("moving old codes to Junk in Gmail")?;
+            let db = self.db.lock().unwrap();
+            for id in chunk {
+                db.set_in_inbox(self.account_id, id, false)?;
+                db.apply_labels(self.account_id, id, &[&junk_label], &remove)?;
+                db.set_message_folder(self.account_id, id, Some(junk_id))?;
+            }
+        }
+        Ok(ids.len())
     }
 
     /// Asks Claude for a folder for up to `limit` emails that have none, and
@@ -930,13 +972,31 @@ impl SyncEngine {
             }
         }
 
+        // Codes and verification mail: out of the inbox into Codes, where
+        // they wait three days before going to Junk. Nothing else claims them.
+        let codes: Vec<String> = verdicts
+            .iter()
+            .filter(|(v, c)| v.kind == "code" && *c == Category::Important)
+            .map(|(v, _)| v.id.clone())
+            .collect();
+        let mut filed = 0;
+        if !codes.is_empty() && !self.dry_run {
+            let (folder_id, label_id) = ensure_folder(&self.mail, &self.db, self.account_id, CODES_LABEL).await?;
+            file_into(&self.mail, &self.db, self.account_id, &codes, folder_id, &label_id, false).await?;
+            let db = self.db.lock().unwrap();
+            for id in &codes {
+                db.set_filed(self.account_id, id)?;
+            }
+            filed += codes.len();
+        }
+
         // Smart folders. Mail Claude put in one leaves the inbox for it,
         // unless it is also important: then it is labelled and stays put.
-        let mut filed = 0;
         for rule in &rules {
             let matched: Vec<&(triage::Verdict, Category)> = verdicts
                 .iter()
                 .filter(|(v, _)| v.rule == Some(rule.id))
+                .filter(|(v, _)| !codes.contains(&v.id))
                 .filter(|(v, _)| !(rule.is_junk && conversational.contains(&v.id)))
                 .collect();
             if matched.is_empty() {
