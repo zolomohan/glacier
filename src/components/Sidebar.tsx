@@ -82,7 +82,7 @@ export function Sidebar({
         </nav>
 
         <NavGroup label="Folders" storageKey="folders">
-          {own.map((f) => item(folderRoute(f.id), f.name, 'folder', f.unread_count, filled(f)))}
+          <FolderTree folders={own} route={route} onNavigate={onNavigate} tip={filled} />
           <NavItem label="New folder" icon="plus" onClick={onMakeFolder} tip="Ask Claude to make one" />
         </NavGroup>
 
@@ -98,12 +98,89 @@ export function Sidebar({
   );
 }
 
+/**
+ * Folders with their subfolders tucked under them: "Receipts/Uber" sits
+ * inside Receipts, named just "Uber". A folder with subfolders folds open
+ * and shut, and remembers which.
+ */
+function FolderTree({
+  folders,
+  route,
+  onNavigate,
+  tip,
+}: {
+  folders: Folder[];
+  route: Route;
+  onNavigate: (route: Route) => void;
+  tip: (f: Folder) => string | undefined;
+}) {
+  const names = new Set(folders.map((f) => f.name));
+  // A folder's parent is the longest other folder its name starts with.
+  const parentOf = (f: Folder) => {
+    const parts = f.name.split('/');
+    for (let n = parts.length - 1; n > 0; n--) {
+      const p = parts.slice(0, n).join('/');
+      if (names.has(p)) return p;
+    }
+    return null;
+  };
+  const children = new Map<string | null, Folder[]>();
+  for (const f of folders) {
+    const p = parentOf(f);
+    children.set(p, [...(children.get(p) ?? []), f]);
+  }
+  const [closed, setClosed] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('glacier.nav.closedFolders') ?? '[]'));
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (name: string) => {
+    const next = new Set(closed);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setClosed(next);
+    try {
+      localStorage.setItem('glacier.nav.closedFolders', JSON.stringify([...next]));
+    } catch {
+      /* not kept */
+    }
+  };
+  const render = (parent: string | null, depth: number): ReactNode =>
+    (children.get(parent) ?? []).map((f) => {
+      const kids = children.get(f.name)?.length ?? 0;
+      const open = !closed.has(f.name);
+      const id = folderRoute(f.id);
+      return (
+        <div key={f.id} role="group">
+          <NavItem
+            label={parent ? f.name.slice(parent.length + 1) : f.name}
+            icon={kids ? (open ? 'folder-open' : 'folder') : 'folder'}
+            count={f.unread_count}
+            tip={tip(f)}
+            depth={depth}
+            active={route === id}
+            onClick={() => onNavigate(id)}
+            onToggle={kids ? () => toggle(f.name) : undefined}
+            open={open}
+          />
+          {kids > 0 && open && render(f.name, depth + 1)}
+        </div>
+      );
+    });
+  return <>{render(null, 0)}</>;
+}
+
 function NavItem({
   label,
   icon,
   count,
   tip,
   active = false,
+  depth = 0,
+  onToggle,
+  open,
   onClick,
 }: {
   label: string;
@@ -111,11 +188,35 @@ function NavItem({
   count?: number;
   tip?: string;
   active?: boolean;
+  depth?: number;
+  onToggle?: () => void;
+  open?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button className={`nav-item ${active ? 'is-active' : ''}`} aria-current={active ? 'page' : undefined} data-tip={tip} onClick={onClick}>
-      <Icon name={icon} size={14} strokeWidth={2.2} />
+    <button
+      className={`nav-item ${active ? 'is-active' : ''}`}
+      style={depth ? { paddingLeft: 8 + depth * 16 } : undefined}
+      aria-current={active ? 'page' : undefined}
+      aria-expanded={onToggle ? open : undefined}
+      data-tip={tip}
+      onClick={onClick}
+    >
+      {onToggle ? (
+        <span
+          className="nav-twisty"
+          role="button"
+          aria-label={open ? 'Fold away' : 'Show subfolders'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggle();
+          }}
+        >
+          <Icon name={icon} size={14} strokeWidth={2.2} />
+        </span>
+      ) : (
+        <Icon name={icon} size={14} strokeWidth={2.2} />
+      )}
       <span className="nav-label">{label}</span>
       {!!count && <span className="nav-count">{count > 999 ? '999+' : count}</span>}
     </button>

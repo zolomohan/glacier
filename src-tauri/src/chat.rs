@@ -179,6 +179,30 @@ To file the mail already in the mailbox, also call file_emails in the same turn 
             }
         }),
         json!({
+            "name": "rename_folder",
+            "description": "Rename a folder, or move it under another one by naming it with a slash (\"Uber\" → \"Receipts/Uber\"). Its subfolders and mail go with it. Fails if a folder with the new name exists: merge instead.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "folder": { "type": "string", "description": "The folder's full name now, e.g. \"Rides\"." },
+                    "new_name": { "type": "string", "description": "Its full new name, e.g. \"Receipts/Rides\"." }
+                },
+                "required": ["folder", "new_name"]
+            }
+        }),
+        json!({
+            "name": "merge_folders",
+            "description": "Merge folders into one. All their mail (subfolders' too) moves into the target, which is created if it doesn't exist; the merged folders are removed. Rules that kept them filled carry over to the target. No email is deleted.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "folders": { "type": "array", "items": { "type": "string" }, "description": "Full names of the folders to merge away." },
+                    "into": { "type": "string", "description": "Full name of the folder they become, e.g. \"Receipts/Food\"." }
+                },
+                "required": ["folders", "into"]
+            }
+        }),
+        json!({
             "name": "send_reply",
             "description": "Send a reply to an email, in its thread, from the user's account. Write the whole reply body as plain text, in the user's voice, signed the way they sign if you know it. The user sees it before it's sent.",
             "input_schema": { "type": "object", "properties": { "id": { "type": "string", "description": "The email being replied to." }, "body": { "type": "string" } }, "required": ["id", "body"] }
@@ -209,6 +233,8 @@ pub fn is_write(name: &str) -> bool {
             | "send_reply"
             | "create_smart_folder"
             | "file_emails"
+            | "rename_folder"
+            | "merge_folders"
     )
 }
 
@@ -623,6 +649,19 @@ fn describe(db: &Db, account_id: i64, id: String, tool: String, input: &Value) -
             }
         }
         "file_emails" => format!("File {} into {}", plural(n, "email"), input["folder"].as_str().unwrap_or("?")),
+        "rename_folder" => format!(
+            "Rename {} to {}",
+            input["folder"].as_str().unwrap_or("?"),
+            input["new_name"].as_str().unwrap_or("?")
+        ),
+        "merge_folders" => format!(
+            "Merge {} into {}",
+            input["folders"]
+                .as_array()
+                .map(|f| f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default(),
+            input["into"].as_str().unwrap_or("?")
+        ),
         other => other.to_string(),
     };
     let email_ids = if tool == "send_reply" {
@@ -694,6 +733,8 @@ async fn apply(app: &AppHandle, name: &str, input: &Value) -> Result<Value> {
             commands::reply(state(), id, body).await?;
         }
         "create_smart_folder" => return create_smart_folder(app, input).await,
+        "rename_folder" => return rename_folder(app, input).await,
+        "merge_folders" => return merge_folders(app, input).await,
         "file_emails" => {
             let ids = want_ids(input)?;
             let name = input["folder"].as_str().ok_or("file_emails needs a folder")?;
@@ -720,6 +761,134 @@ async fn apply(app: &AppHandle, name: &str, input: &Value) -> Result<Value> {
     Ok(json!({ "done": true }))
 }
 
+/// Cleans a folder name the user or Claude gave: trimmed parts, no empty ones.
+fn folder_path(raw: &str) -> Result<String> {
+    let path = raw
+        .split('/')
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    if path.is_empty() {
+        return Err("The folder needs a name.".into());
+    }
+    Ok(path)
+}
+
+/// Renames a folder and its subfolders, in Gmail and here, making any new
+/// parent it now sits under.
+async fn rename_folder(app: &AppHandle, input: &Value) -> Result<Value> {
+    let from = folder_path(input["folder"].as_str().unwrap_or(""))?;
+    let to = folder_path(input["new_name"].as_str().unwrap_or(""))?;
+    let state = app.state::<AppState>();
+    let session = state.session().await.map_err(|e| format!("{e:#}"))?;
+    let (from, to) = {
+        let db = state.db.lock().unwrap();
+        let (_, from, _) = db
+            .folder_by_name(session.account_id, &from)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("There's no folder called {from}."))?;
+        if !from.eq_ignore_ascii_case(&to) && db.folder_by_name(session.account_id, &to).map_err(|e| e.to_string())?.is_some() {
+            return Err(format!("{to} already exists. Merge the two instead."));
+        }
+        if to.to_lowercase().starts_with(&format!("{}/", from.to_lowercase())) {
+            return Err("A folder can't go inside itself.".into());
+        }
+        (from, to)
+    };
+    // Parents the new name needs, other than itself.
+    let parents = crate::filing::with_parents(&to);
+    for parent in &parents[..parents.len() - 1] {
+        crate::sync::ensure_folder(&session.gmail, &state.db, session.account_id, parent)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    let renamed = {
+        let db = state.db.lock().unwrap();
+        db.rename_folder_tree(session.account_id, &from, &to).map_err(|e| e.to_string())?
+    };
+    for (_, new, label) in &renamed {
+        session.gmail.rename_label(label, new).await.map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(json!({ "done": true, "renamed": renamed.iter().map(|(old, new, _)| json!({ "from": old, "to": new })).collect::<Vec<_>>() }))
+}
+
+/// Moves every email in the given folders (and their subfolders) into one
+/// folder, then removes the emptied folders. Labels change; no mail is lost.
+async fn merge_folders(app: &AppHandle, input: &Value) -> Result<Value> {
+    let into = folder_path(input["into"].as_str().unwrap_or(""))?;
+    let names: Vec<String> = input["folders"]
+        .as_array()
+        .ok_or("merge_folders needs the folders to merge.")?
+        .iter()
+        .filter_map(|f| f.as_str())
+        .map(folder_path)
+        .collect::<Result<_>>()?;
+    let state = app.state::<AppState>();
+    let session = state.session().await.map_err(|e| format!("{e:#}"))?;
+    let existing_into = {
+        let db = state.db.lock().unwrap();
+        db.folder_by_name(session.account_id, &into).map_err(|e| e.to_string())?
+    };
+    let (into_id, into_label) = match existing_into {
+        Some((id, _, label)) => (id, label),
+        None => crate::sync::ensure_folder(&session.gmail, &state.db, session.account_id, &into)
+            .await
+            .map_err(|e| format!("{e:#}"))?,
+    };
+    // Each folder to merge, with its subfolders, deepest first so a parent
+    // goes only once its children are empty.
+    let mut sources: Vec<(i64, String, String)> = Vec::new();
+    {
+        let db = state.db.lock().unwrap();
+        let all = db.list_folders(session.account_id).map_err(|e| e.to_string())?;
+        for name in &names {
+            let (_, found, _) = db
+                .folder_by_name(session.account_id, name)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("There's no folder called {name}."))?;
+            for f in &all {
+                let inside = f.name == found || f.name.starts_with(&format!("{found}/"));
+                if inside && f.id != into_id && !into.starts_with(&format!("{}/", f.name)) && !sources.iter().any(|s| s.0 == f.id) {
+                    sources.push((f.id, f.name.clone(), f.gmail_label_id.clone()));
+                }
+            }
+        }
+    }
+    sources.sort_by_key(|s| std::cmp::Reverse(s.1.matches('/').count()));
+    let mut moved = 0;
+    for (id, _, label) in &sources {
+        let ids = {
+            let db = state.db.lock().unwrap();
+            db.ids_in_folder(session.account_id, *id, label).map_err(|e| e.to_string())?
+        };
+        for chunk in ids.chunks(500) {
+            session
+                .gmail
+                .batch_modify(chunk, &[into_label.as_str()], &[label.as_str()])
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            let db = state.db.lock().unwrap();
+            for m in chunk {
+                db.apply_labels(session.account_id, m, &[into_label.as_str()], &[label.as_str()])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        moved += ids.len();
+        {
+            let db = state.db.lock().unwrap();
+            db.repoint_folder(session.account_id, *id, into_id).map_err(|e| e.to_string())?;
+        }
+        session.gmail.delete_label(label).await.map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(json!({
+        "done": true,
+        "into": into,
+        "merged": sources.iter().map(|s| s.1.clone()).collect::<Vec<_>>(),
+        "emails_moved": moved,
+    }))
+}
+
 /// Makes the folder (a Gmail label, so it shows on the phone too) and the
 /// rule that keeps it filled as new mail is triaged.
 async fn create_smart_folder(app: &AppHandle, input: &Value) -> Result<Value> {
@@ -728,11 +897,13 @@ async fn create_smart_folder(app: &AppHandle, input: &Value) -> Result<Value> {
     let junk = input["junk"].as_bool().unwrap_or(false);
     let bare = name.trim_start_matches(crate::gmail::JUNK_PREFIX).trim_matches('/');
     let full = if junk { format!("{}{bare}", crate::gmail::JUNK_PREFIX) } else { bare.to_string() };
+    let full = folder_path(&full)?;
     let state = app.state::<AppState>();
     let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let label_id = session.gmail.ensure_label(&full).await.map_err(|e| format!("{e:#}"))?;
+    let (folder_id, _) = crate::sync::ensure_folder(&session.gmail, &state.db, session.account_id, &full)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
     let db = state.db.lock().unwrap();
-    let folder_id = db.upsert_folder(session.account_id, &full, &label_id).map_err(|e| e.to_string())?;
     db.set_smart_rule(session.account_id, folder_id, description).map_err(|e| e.to_string())?;
     Ok(json!({ "done": true, "folder": full }))
 }
@@ -872,6 +1043,8 @@ How to work:
 - For a reply, write the full text in the user's voice: short, plain, no filler, matching the tone of the thread.
 
 Folders and Junk:
+- Kept mail is also filed into folders and subfolders by Claude as it syncs, e.g. Receipts/Uber, Receipts/Swiggy, Travel/IndiGo, Banking/HDFC. Filing only labels: the email stays in the inbox or archive where it was. A folder shows its subfolders' mail too. list_folders shows them all.
+- The user can reshape them: rename_folder renames a folder or moves it under another (name it \"Parent/Child\"); merge_folders folds several folders into one; create_smart_folder makes a new one, and a name with a slash makes a subfolder. After renaming or merging, mention what moved.
 - \"Make a folder for my flights\" (or movie tickets, receipts, anything): search widely first. Try several find_emails searches across box any, by likely senders, domains and subject words, and page with offset until you have them all. Read an email or two if unsure. Then, in one turn, call create_smart_folder with a precise description (it files future mail as it arrives) and file_emails with every match. Say how many you found and from whom.
 - \"Discard emails like this\" (the user points at an email): read it, work out what kind of mail it is, then find the similar ones in the mailbox by sender, domain and subject pattern. Call create_smart_folder with junk true and a section that fits, reusing an existing Junk section from list_folders when one does: Marketing, Newsletters, Notifications, Social, Cold outreach, Receipts or Spam. Then file_emails with the matches into that section. Junk keeps mail sorted by section so it's easy to find later; nothing is deleted.
 - Never put mail from people the user writes to, or security and account alerts, into Junk.

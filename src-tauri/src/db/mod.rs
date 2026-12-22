@@ -755,25 +755,31 @@ impl Db {
     /// this — carries only the label, and importing those folders would show
     /// them empty if we asked about `folder_id` alone. Gmail stays the source
     /// of truth (§6); `folder_id` is this app's own note of what it did.
+    ///
+    /// A folder also holds its subfolders' mail: Receipts shows Receipts/Uber.
     fn in_folder(&self, account_id: i64, folder_id: i64) -> Result<String> {
-        let label = self
-            .conn
-            .query_row(
-                "SELECT gmail_label_id FROM folders WHERE account_id = ?1 AND id = ?2",
-                params![account_id, folder_id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or_default();
-        // Gmail label ids are `[A-Za-z0-9_-]`; anything else cannot have come
-        // from Gmail and has no business being interpolated into SQL.
-        let label: String = label
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
-        Ok(format!(
-            "(m.folder_id = {folder_id} OR m.label_ids LIKE '%\"{label}\"%')"
-        ))
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.gmail_label_id FROM folders f JOIN folders c
+               ON c.account_id = f.account_id AND (c.id = f.id OR c.name LIKE f.name || '/%')
+             WHERE f.account_id = ?1 AND f.id = ?2",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map(params![account_id, folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut parts = vec![format!("m.folder_id = {folder_id}")];
+        for (id, label) in rows {
+            // Gmail label ids are `[A-Za-z0-9_-]`; anything else cannot have
+            // come from Gmail and has no business being interpolated into SQL.
+            let label: String = label
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            parts.push(format!("m.folder_id = {id}"));
+            if !label.is_empty() {
+                parts.push(format!("m.label_ids LIKE '%\"{label}\"%'"));
+            }
+        }
+        Ok(format!("({})", parts.join(" OR ")))
     }
 
     pub fn folder(&self, account_id: i64, folder_id: i64) -> Result<Option<(String, String)>> {
@@ -1866,6 +1872,143 @@ impl Db {
     /// Records where triage put a message. `archived` marks a promotion this
     /// app took out of the inbox, so it can be put back.
     #[allow(clippy::too_many_arguments)]
+    /// Mail Claude hasn't given a folder yet, newest first: kept mail (not
+    /// junk, not trash or spam, not the user's own), inbox or archived, that
+    /// nothing has filed. Inbox mail waits until triage has looked at it, so
+    /// junk is never filed as if it were kept.
+    pub fn unfiled(&self, account_id: i64, limit: i64) -> Result<Vec<crate::filing::FilingInput>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.gmail_message_id, s.display_name, s.email, m.subject, m.snippet
+             FROM messages m JOIN senders s ON s.id = m.sender_id
+             WHERE m.account_id = ?1 AND m.filed_at IS NULL AND m.folder_id IS NULL
+               AND m.placement = 'inbox'
+               AND COALESCE(m.ai_category, '') <> 'promotion'
+               AND NOT (m.ai_category IS NULL AND m.label_ids LIKE '%\"INBOX\"%')
+               AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'
+               AND m.label_ids NOT LIKE '%\"SENT\"%' AND m.label_ids NOT LIKE '%\"DRAFT\"%'
+             ORDER BY m.received_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![account_id, limit], |r| {
+            Ok(crate::filing::FilingInput {
+                id: r.get(0)?,
+                sender_name: r.get(1)?,
+                sender_email: r.get(2)?,
+                subject: r.get(3)?,
+                snippet: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// How much mail is still waiting for a folder.
+    pub fn unfiled_count(&self, account_id: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM messages m
+             WHERE m.account_id = ?1 AND m.filed_at IS NULL AND m.folder_id IS NULL
+               AND m.placement = 'inbox' AND m.sender_id IS NOT NULL
+               AND COALESCE(m.ai_category, '') <> 'promotion'
+               AND NOT (m.ai_category IS NULL AND m.label_ids LIKE '%\"INBOX\"%')
+               AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'
+               AND m.label_ids NOT LIKE '%\"SENT\"%' AND m.label_ids NOT LIKE '%\"DRAFT\"%'",
+            params![account_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Notes that Claude has filed this message, or decided it needs no folder.
+    pub fn set_filed(&self, account_id: i64, gmail_message_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET filed_at = ?3 WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Renames a folder and every subfolder under it, locally. Returns the
+    /// (old name, new name, label id) of each one renamed, parent first.
+    pub fn rename_folder_tree(&self, account_id: i64, from: &str, to: &str) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, gmail_label_id FROM folders
+             WHERE account_id = ?1 AND hidden = 0 AND (name = ?2 OR name LIKE ?2 || '/%')
+             ORDER BY length(name)",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![account_id, from], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (name, label) in rows {
+            let new = format!("{to}{}", &name[from.len()..]);
+            self.conn.execute(
+                "UPDATE folders SET name = ?3, updated_at = ?4 WHERE account_id = ?1 AND name = ?2",
+                params![account_id, name, new, now_ms()],
+            )?;
+            out.push((name, new, label));
+        }
+        Ok(out)
+    }
+
+    /// A visible folder by name, as (id, label id), case-insensitively.
+    pub fn folder_by_name(&self, account_id: i64, name: &str) -> Result<Option<(i64, String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, gmail_label_id FROM folders
+                 WHERE account_id = ?1 AND hidden = 0 AND name = ?2 COLLATE NOCASE",
+                params![account_id, name.trim()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// Ids of the mail in one folder (by its own label, not its subfolders').
+    pub fn ids_in_folder(&self, account_id: i64, folder_id: i64, label_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT gmail_message_id FROM messages
+             WHERE account_id = ?1 AND (folder_id = ?2 OR label_ids LIKE '%\"' || ?3 || '\"%')",
+        )?;
+        let rows = stmt.query_map(params![account_id, folder_id, label_id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// After a merge: everything that pointed at `from` points at `into` —
+    /// filed mail, senders routed there, and the folder's rule (kept as the
+    /// target's rule when it has none, or added to its description).
+    pub fn repoint_folder(&self, account_id: i64, from: i64, into: i64) -> Result<()> {
+        let now = now_ms();
+        self.conn.execute(
+            "UPDATE messages SET folder_id = ?3, updated_at = ?4 WHERE account_id = ?1 AND folder_id = ?2",
+            params![account_id, from, into, now],
+        )?;
+        self.conn.execute(
+            "UPDATE senders SET folder_id = ?3, updated_at = ?4 WHERE account_id = ?1 AND folder_id = ?2",
+            params![account_id, from, into, now],
+        )?;
+        let rule = |f: i64| -> Result<Option<String>> {
+            Ok(self
+                .conn
+                .query_row(
+                    "SELECT description FROM smart_rules WHERE account_id = ?1 AND folder_id = ?2",
+                    params![account_id, f],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        };
+        if let Some(from_rule) = rule(from)? {
+            let merged = match rule(into)? {
+                Some(into_rule) => format!("{into_rule}; also {from_rule}"),
+                None => from_rule,
+            };
+            self.set_smart_rule(account_id, into, &merged)?;
+            self.delete_smart_rule(account_id, from)?;
+        }
+        self.conn.execute(
+            "UPDATE folders SET hidden = 1, updated_at = ?3 WHERE account_id = ?1 AND id = ?2",
+            params![account_id, from, now],
+        )?;
+        Ok(())
+    }
+
     pub fn set_triage(
         &self,
         account_id: i64,
@@ -2212,6 +2355,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("ai_archived", "INTEGER NOT NULL DEFAULT 0"),
         ("triaged_at", "INTEGER"),
         ("has_unsubscribe", "INTEGER NOT NULL DEFAULT 0"),
+        // When Claude gave it a folder (or decided it needs none).
+        ("filed_at", "INTEGER"),
     ] {
         if !column_exists(conn, "messages", column)? {
             conn.execute(&format!("ALTER TABLE messages ADD COLUMN {column} {ddl}"), [])?;
@@ -2407,6 +2552,46 @@ mod tests {
         db.set_category(account, "msg-shop@example.com-1001", "important").unwrap();
         assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 0);
+    }
+
+    #[test]
+    fn folders_nest_rename_and_merge() {
+        let (db, account) = db();
+        record(&db, account, "noreply@uber.com", "t1", 1000, Placement::Inbox);
+        record(&db, account, "orders@swiggy.in", "t2", 1001, Placement::Inbox);
+        record(&db, account, "friend@example.com", "t3", 1002, Placement::Inbox);
+        record(&db, account, "deals@shop.example", "t4", 1003, Placement::Inbox);
+        // Triage first: inbox mail it hasn't seen isn't filed yet, and junk never is.
+        assert!(db.unfiled(account, 10).unwrap().is_empty());
+        for id in ["msg-noreply@uber.com-1000", "msg-orders@swiggy.in-1001", "msg-friend@example.com-1002"] {
+            db.set_triage(account, id, "important", None, None, None).unwrap();
+        }
+        db.set_triage(account, "msg-deals@shop.example-1003", "promotion", None, None, None).unwrap();
+        assert_eq!(db.unfiled(account, 10).unwrap().len(), 3);
+        db.set_filed(account, "msg-friend@example.com-1002").unwrap();
+        assert_eq!(db.unfiled_count(account).unwrap(), 2);
+
+        let receipts = db.upsert_folder(account, "Receipts", "Label_1").unwrap();
+        db.upsert_folder(account, "Receipts/Uber", "Label_2").unwrap();
+        let swiggy = db.upsert_folder(account, "Swiggy", "Label_3").unwrap();
+        db.apply_labels(account, "msg-noreply@uber.com-1000", &["Label_2"], &[]).unwrap();
+        db.apply_labels(account, "msg-orders@swiggy.in-1001", &["Label_3"], &[]).unwrap();
+        // A folder holds its subfolders' mail, and filing leaves the inbox alone.
+        assert_eq!(db.view_count(account, View::Folder(receipts)).unwrap(), 1);
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
+
+        let renamed = db.rename_folder_tree(account, "Receipts", "Bills").unwrap();
+        assert_eq!(renamed.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), vec!["Bills", "Bills/Uber"]);
+        assert_eq!(db.folder_by_name(account, "bills/uber").unwrap().unwrap().1, "Bills/Uber");
+
+        let ids = db.ids_in_folder(account, swiggy, "Label_3").unwrap();
+        assert_eq!(ids, vec!["msg-orders@swiggy.in-1001".to_string()]);
+        db.set_smart_rule(account, swiggy, "Swiggy orders").unwrap();
+        db.repoint_folder(account, swiggy, receipts).unwrap();
+        assert!(db.folder_by_name(account, "Swiggy").unwrap().is_none());
+        let rules = db.smart_rules(account).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].description, "Swiggy orders");
     }
 
     #[test]

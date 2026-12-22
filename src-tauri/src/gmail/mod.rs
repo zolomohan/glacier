@@ -489,6 +489,22 @@ impl GmailClient {
         Ok(res.json::<Label>().await?.id)
     }
 
+    /// Renames a label. Gmail shows "A/B" nested under "A".
+    pub async fn rename_label(&self, id: &str, name: &str) -> Result<()> {
+        let body = serde_json::json!({ "name": name.trim() });
+        self.send(|http| http.patch(format!("{API_BASE}/labels/{id}")).json(&body))
+            .await?;
+        Ok(())
+    }
+
+    /// Removes a label from Gmail. The mail that carried it is untouched: it
+    /// only loses that label. Used once a merge has moved the mail elsewhere.
+    pub async fn delete_label(&self, id: &str) -> Result<()> {
+        self.send(|http| http.delete(format!("{API_BASE}/labels/{id}")))
+            .await?;
+        Ok(())
+    }
+
     /// One page of message ids. `query` is Gmail search syntax.
     pub async fn list_messages(
         &self,

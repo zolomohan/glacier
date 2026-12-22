@@ -19,6 +19,8 @@ use crate::trust;
 /// Important view shows, until the user asks for a longer backfill.
 pub const TRIAGE_WINDOW_DAYS: i64 = 30;
 /// The most messages one sync will send to Claude.
+/// Emails given a folder per sync, so a big mailbox is filed over a few.
+const FILING_LIMIT: i64 = 400;
 const TRIAGE_LIMIT: i64 = 1000;
 
 /// How many metadata fetches to have in flight. The client's own semaphore is
@@ -705,12 +707,68 @@ impl SyncEngine {
             Ok(t) => {
                 report.triaged = t.triaged;
                 report.promotions += t.promotions;
+                report.filed += t.filed;
             }
             Err(e) => {
                 tracing::warn!("triage: {e:#}");
                 report.triage_error = Some(format!("{e:#}"));
             }
         }
+        // Then folders: kept mail, new and old, a batch each sync until the
+        // whole mailbox has a place.
+        match self.file_into_folders(FILING_LIMIT).await {
+            Ok(n) => report.filed += n,
+            Err(e) => tracing::warn!("filing into folders: {e:#}"),
+        }
+    }
+
+    /// Asks Claude for a folder for up to `limit` emails that have none, and
+    /// labels them there in Gmail, making folders and subfolders as needed.
+    /// Labels only: nothing leaves the inbox. Returns how many were filed.
+    pub async fn file_into_folders(&self, limit: i64) -> Result<usize> {
+        let Some(cred) = self.claude.clone() else {
+            return Ok(0);
+        };
+        let (inputs, model, existing) = {
+            let db = self.db.lock().unwrap();
+            let inputs = db.unfiled(self.account_id, limit)?;
+            let model = db.ai_model()?.unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
+            let existing: Vec<String> = db.list_folders(self.account_id)?.into_iter().map(|f| f.name).collect();
+            (inputs, model, existing)
+        };
+        if inputs.is_empty() {
+            return Ok(0);
+        }
+        let filings = crate::filing::file(&cred, &model, inputs, &existing)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        if self.dry_run {
+            tracing::info!("dry run: would file {} into folders", filings.len());
+            return Ok(0);
+        }
+        let mut by_folder: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut unfiled: Vec<String> = Vec::new();
+        for f in &filings {
+            match f.folder.as_deref().and_then(|p| crate::filing::clean_path(p, &existing)) {
+                Some(path) => by_folder.entry(path).or_default().push(f.id.clone()),
+                None => unfiled.push(f.id.clone()),
+            }
+        }
+        let mut filed = 0;
+        for (path, ids) in &by_folder {
+            let (folder_id, label_id) = ensure_folder(&self.gmail, &self.db, self.account_id, path).await?;
+            file_into(&self.gmail, &self.db, self.account_id, ids, folder_id, &label_id, true).await?;
+            let db = self.db.lock().unwrap();
+            for id in ids {
+                db.set_filed(self.account_id, id)?;
+            }
+            filed += ids.len();
+        }
+        let db = self.db.lock().unwrap();
+        for id in &unfiled {
+            db.set_filed(self.account_id, id)?;
+        }
+        Ok(filed)
     }
 
     /// Sends untriaged inbox mail received since `since` (ms) to Claude, files
@@ -837,6 +895,11 @@ impl SyncEngine {
             if !self.dry_run {
                 file_into(&self.gmail, &self.db, self.account_id, &move_out, rule.folder_id, &rule.gmail_label_id, false).await?;
                 file_into(&self.gmail, &self.db, self.account_id, &keep, rule.folder_id, &rule.gmail_label_id, true).await?;
+                // Already has its folder; the filing pass leaves it be.
+                let db = self.db.lock().unwrap();
+                for id in &keep {
+                    db.set_filed(self.account_id, id)?;
+                }
             }
             filed += matched.len();
         }
@@ -1001,6 +1064,20 @@ mod tests {
 
 /// Files emails into a folder, in Gmail and here. `keep_in_inbox` only adds
 /// the folder's label, for mail that also belongs in front of the user.
+/// Finds or makes a folder by path, and every parent it needs, in Gmail and
+/// locally. Returns the folder's (id, label id).
+pub async fn ensure_folder(gmail: &GmailClient, db: &Arc<Mutex<Db>>, account_id: i64, path: &str) -> Result<(i64, String)> {
+    let mut last = None;
+    for name in crate::filing::with_parents(path) {
+        let label_id = gmail.ensure_label(&name).await?;
+        let db = db.lock().unwrap();
+        let id = db.upsert_folder(account_id, &name, &label_id)?;
+        db.show_folder(account_id, id)?;
+        last = Some((id, label_id));
+    }
+    last.ok_or_else(|| anyhow::anyhow!("a folder needs a name"))
+}
+
 pub async fn file_into(
     gmail: &GmailClient,
     db: &Arc<Mutex<Db>>,

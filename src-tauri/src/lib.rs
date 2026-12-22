@@ -4,6 +4,7 @@ pub mod chat;
 pub mod commands;
 pub mod config;
 pub mod db;
+pub mod filing;
 pub mod gmail;
 pub mod model;
 pub mod sync;

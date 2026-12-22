@@ -97,7 +97,14 @@ const ai: AiInfo = {
 let folders = [
   { id: FLIGHTS, name: 'Flights' },
   { id: RECEIPTS, name: 'Receipts' },
+  { id: 901, name: 'Receipts/Rapido' },
+  { id: 902, name: 'Receipts/Swiggy' },
+  { id: 903, name: 'Receipts/Uber' },
+  { id: 904, name: 'Travel' },
+  { id: 905, name: 'Travel/IndiGo' },
   { id: COLD_SALES, name: 'Junk/Cold sales' },
+  { id: 906, name: 'Junk/Promotions' },
+  { id: 907, name: 'Junk/Newsletters' },
 ];
 let rules: SmartRule[] = [
   { id: 1, folderId: FLIGHTS, name: 'Flights', gmailLabelId: 'f1', description: 'A flight booking, boarding pass or schedule change', isJunk: false },
