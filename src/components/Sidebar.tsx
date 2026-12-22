@@ -94,13 +94,20 @@ export function Sidebar({
         </nav>
 
         <NavGroup label="Smart folders" storageKey="smart">
-          <FolderTree folders={smartOwn} route={route} onNavigate={onNavigate} tip={filled} />
+          <FolderTree
+            folders={smartOwn}
+            route={route}
+            onNavigate={onNavigate}
+            tip={filled}
+            storageKey="closedSmartFolders"
+            groupOrphans
+          />
           <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} tip="Ask Claude to make one" />
         </NavGroup>
 
         {plain.length > 0 && (
           <NavGroup label="Folders" storageKey="folders">
-            <FolderTree folders={plain} route={route} onNavigate={onNavigate} tip={() => undefined} />
+            <FolderTree folders={plain} route={route} onNavigate={onNavigate} tip={() => undefined} storageKey="closedFolders" />
           </NavGroup>
         )}
 
@@ -116,40 +123,50 @@ export function Sidebar({
   );
 }
 
+/** Every path above a folder's, nearest first: "A/B/C" gives "A/B", "A". */
+function ancestors(name: string): string[] {
+  const parts = name.split('/');
+  return parts.slice(1).map((_, i) => parts.slice(0, parts.length - 1 - i).join('/'));
+}
+
 /**
  * Folders with their subfolders tucked under them: "Receipts/Uber" sits
  * inside Receipts, named just "Uber". A folder with subfolders folds open
  * and shut, and remembers which.
+ *
+ * With `groupOrphans`, a folder whose parent isn't in this list still sits
+ * under the parent's name, on a row that only folds.
  */
 function FolderTree({
   folders,
   route,
   onNavigate,
   tip,
+  storageKey,
+  groupOrphans = false,
 }: {
   folders: Folder[];
   route: Route;
   onNavigate: (route: Route) => void;
   tip: (f: Folder) => string | undefined;
+  storageKey: string;
+  groupOrphans?: boolean;
 }) {
-  const names = new Set(folders.map((f) => f.name));
-  // A folder's parent is the longest other folder its name starts with.
-  const parentOf = (f: Folder) => {
-    const parts = f.name.split('/');
-    for (let n = parts.length - 1; n > 0; n--) {
-      const p = parts.slice(0, n).join('/');
-      if (names.has(p)) return p;
-    }
-    return null;
-  };
-  const children = new Map<string | null, Folder[]>();
+  const key = `glacier.nav.${storageKey}`;
+  const byName = new Map<string, Folder | null>();
   for (const f of folders) {
-    const p = parentOf(f);
-    children.set(p, [...(children.get(p) ?? []), f]);
+    if (groupOrphans) for (const p of ancestors(f.name).reverse()) if (!byName.has(p)) byName.set(p, null);
+    byName.set(f.name, f);
+  }
+  // A folder's parent is the nearest path above it that has a row.
+  const children = new Map<string | null, string[]>();
+  for (const name of byName.keys()) {
+    const p = ancestors(name).find((a) => byName.has(a)) ?? null;
+    children.set(p, [...(children.get(p) ?? []), name]);
   }
   const [closed, setClosed] = useState<Set<string>>(() => {
     try {
-      return new Set(JSON.parse(localStorage.getItem('glacier.nav.closedFolders') ?? '[]'));
+      return new Set(JSON.parse(localStorage.getItem(key) ?? '[]'));
     } catch {
       return new Set();
     }
@@ -160,30 +177,31 @@ function FolderTree({
     else next.add(name);
     setClosed(next);
     try {
-      localStorage.setItem('glacier.nav.closedFolders', JSON.stringify([...next]));
+      localStorage.setItem(key, JSON.stringify([...next]));
     } catch {
       /* not kept */
     }
   };
   const render = (parent: string | null, depth: number): ReactNode =>
-    (children.get(parent) ?? []).map((f) => {
-      const kids = children.get(f.name)?.length ?? 0;
-      const open = !closed.has(f.name);
-      const id = folderRoute(f.id);
+    (children.get(parent) ?? []).map((name) => {
+      const f = byName.get(name);
+      const kids = children.get(name)?.length ?? 0;
+      const open = !closed.has(name);
+      const id = f && folderRoute(f.id);
       return (
-        <div key={f.id} role="group">
+        <div key={name} role="group">
           <NavItem
-            label={parent ? f.name.slice(parent.length + 1) : f.name}
-            icon={kids ? (open ? 'folder-open' : 'folder') : 'folder'}
-            count={f.unread_count}
-            tip={tip(f)}
+            label={parent ? name.slice(parent.length + 1) : name}
+            icon={kids && open ? 'folder-open' : 'folder'}
+            count={f?.unread_count}
+            tip={f ? tip(f) : undefined}
             depth={depth}
             active={route === id}
-            onClick={() => onNavigate(id)}
-            onToggle={kids ? () => toggle(f.name) : undefined}
+            onClick={() => (id ? onNavigate(id) : toggle(name))}
+            onToggle={kids ? () => toggle(name) : undefined}
             open={open}
           />
-          {kids > 0 && open && render(f.name, depth + 1)}
+          {kids > 0 && open && render(name, depth + 1)}
         </div>
       );
     });

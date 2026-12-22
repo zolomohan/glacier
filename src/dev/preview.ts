@@ -104,12 +104,17 @@ let folders = [
   { id: 903, name: 'Receipts/Uber' },
   { id: 904, name: 'Travel' },
   { id: 905, name: 'Travel/IndiGo' },
+  { id: 910, name: 'Invoices' },
+  { id: 911, name: 'Invoices/Apple' },
+  { id: 912, name: 'Invoices/Uber' },
   { id: COLD_SALES, name: 'Junk/Cold sales' },
   { id: 906, name: 'Junk/Promotions' },
   { id: 907, name: 'Junk/Newsletters' },
 ];
 let rules: SmartRule[] = [
   { id: 1, folderId: FLIGHTS, name: 'Flights', gmailLabelId: 'f1', description: 'A flight booking, boarding pass or schedule change', isJunk: false },
+  { id: 3, folderId: 911, name: 'Invoices/Apple', gmailLabelId: 'f911', description: 'Invoices from Apple', isJunk: false },
+  { id: 4, folderId: 912, name: 'Invoices/Uber', gmailLabelId: 'f912', description: 'Invoices from Uber', isJunk: false },
   { id: 2, folderId: COLD_SALES, name: 'Junk/Cold sales', gmailLabelId: 'f3', description: 'A sales pitch from someone you’ve never written to', isJunk: true },
 ];
 const chats = new Map<string, SavedChat & { updatedAt: number }>();
