@@ -40,6 +40,11 @@ pub const OLD_PROMOTIONS_LABEL: &str = "Glacier/Promotions";
 /// Junk is a set of labels under this prefix, one per kind of discarded
 /// mail, rather than Gmail's one Spam heap that empties itself after 30 days.
 pub const JUNK_PREFIX: &str = "Junk/";
+/// One-time codes and verification emails, out of the inbox in their own
+/// place, until they're three days old.
+pub const CODES_LABEL: &str = "Codes";
+/// Where codes go once they're stale.
+pub const JUNK_CODES_LABEL: &str = "Junk/Codes";
 
 /// `batchModify` and `batchDelete` both cap at 1000 ids per call.
 const BATCH_LIMIT: usize = 1000;

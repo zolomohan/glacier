@@ -1916,6 +1916,36 @@ impl Db {
         )?)
     }
 
+    /// Mail in a folder (by id or label) received before `before` (ms), not
+    /// in Trash or Spam.
+    pub fn stale_in_folder(&self, account_id: i64, folder_id: i64, label_id: &str, before: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT gmail_message_id FROM messages
+             WHERE account_id = ?1 AND (folder_id = ?2 OR label_ids LIKE '%\"' || ?3 || '\"%')
+               AND received_at < ?4
+               AND label_ids NOT LIKE '%\"TRASH\"%' AND label_ids NOT LIKE '%\"SPAM\"%'",
+        )?;
+        let rows = stmt.query_map(params![account_id, folder_id, label_id, before], |r| r.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Once per account: inbox mail Claude called security since `since` is
+    /// sorted again, so the codes among it move into Codes.
+    pub fn retriage_security_once(&self, account_id: i64, since: i64) -> Result<usize> {
+        let key = format!("codes_resorted_{account_id}");
+        if self.setting(&key)?.is_some() {
+            return Ok(0);
+        }
+        let n = self.conn.execute(
+            "UPDATE messages SET ai_category = NULL, triaged_at = NULL
+             WHERE account_id = ?1 AND ai_kind = 'security' AND received_at >= ?2
+               AND folder_id IS NULL AND label_ids LIKE '%\"INBOX\"%'",
+            params![account_id, since],
+        )?;
+        self.set_setting(&key, "1")?;
+        Ok(n)
+    }
+
     /// Notes that Claude has filed this message, or decided it needs no folder.
     pub fn set_filed(&self, account_id: i64, gmail_message_id: &str) -> Result<()> {
         self.conn.execute(
@@ -2552,6 +2582,24 @@ mod tests {
         db.set_category(account, "msg-shop@example.com-1001", "important").unwrap();
         assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 0);
+    }
+
+    #[test]
+    fn codes_go_stale_and_old_security_mail_is_sorted_again_once() {
+        let (db, account) = db();
+        record(&db, account, "otp@bank.example", "t1", 1000, Placement::Inbox);
+        record(&db, account, "otp@bank.example", "t2", 9000, Placement::Inbox);
+        let codes = db.upsert_folder(account, crate::gmail::CODES_LABEL, "Label_C").unwrap();
+        db.set_message_folder(account, "msg-otp@bank.example-1000", Some(codes)).unwrap();
+        db.apply_labels(account, "msg-otp@bank.example-9000", &["Label_C"], &[]).unwrap();
+        assert_eq!(db.stale_in_folder(account, codes, "Label_C", 5000).unwrap(), vec!["msg-otp@bank.example-1000".to_string()]);
+        assert_eq!(db.stale_in_folder(account, codes, "Label_C", 10_000).unwrap().len(), 2);
+
+        record(&db, account, "alerts@bank.example", "t3", 2000, Placement::Inbox);
+        db.set_triage(account, "msg-alerts@bank.example-2000", "important", Some("security"), None, None).unwrap();
+        assert_eq!(db.retriage_security_once(account, 0).unwrap(), 1);
+        db.set_triage(account, "msg-alerts@bank.example-2000", "important", Some("security"), None, None).unwrap();
+        assert_eq!(db.retriage_security_once(account, 0).unwrap(), 0, "only once");
     }
 
     #[test]

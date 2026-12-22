@@ -107,6 +107,7 @@ let folders = [
   { id: 910, name: 'Invoices' },
   { id: 911, name: 'Invoices/Apple' },
   { id: 912, name: 'Invoices/Uber' },
+  { id: 920, name: 'Codes' },
   { id: COLD_SALES, name: 'Junk/Cold sales' },
   { id: 906, name: 'Junk/Promotions' },
   { id: 907, name: 'Junk/Newsletters' },

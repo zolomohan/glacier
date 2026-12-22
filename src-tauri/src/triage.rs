@@ -71,7 +71,7 @@ pub enum Confidence {
 }
 
 pub const KINDS: &[&str] = &[
-    "person", "work", "finance", "travel", "receipt", "shipping", "security",
+    "person", "work", "finance", "travel", "receipt", "shipping", "code", "security",
     "account", "calendar", "notification", "newsletter", "marketing", "social", "other",
 ];
 
@@ -141,12 +141,14 @@ impl Verdict {
 const INSTRUCTIONS: &str = "\
 You triage one person's email inbox. Every message goes one of two ways:
 
-- important: stays in the inbox. Mail from a real person writing to them (including someone new), work, money they owe or are owed, bills, payment problems, receipts and order confirmations, travel bookings and changes, appointments, deliveries, security alerts, sign-in codes, password resets, account notices, and anything time-sensitive or worth keeping.
+- important: stays in the inbox. Mail from a real person writing to them (including someone new), work, money they owe or are owed, bills, payment problems, receipts and order confirmations, travel bookings and changes, appointments, deliveries, security alerts, password resets, account notices, and anything time-sensitive or worth keeping.
 - junk: mail they don't want in front of them. It is kept, out of the inbox, in a section of Junk. Set section to one of:
   - Promotions: advertising. Sales, discounts, offers, deals, product announcements, cold sales outreach, \"we miss you\" mail, surveys, webinars and events promoted to a list.
   - Newsletters: newsletters, digests and blog or content mail sent to a list.
   - Notifications: automated notices that need nothing from them, such as app activity, product updates, routine reports and \"someone viewed your profile\".
   - Social: notifications from social networks and communities.
+
+Set kind to code for one-time codes and verification mail: OTPs, sign-in or login codes, two-factor codes, \"verify your email\" and \"confirm your account\" links, magic sign-in links. These are important (category important); the app gives them a section of their own. Alerts about the account (a new sign-in, a changed password) are kind security, not code.
 
 Signals: an unsubscribe link, a mailing list id and Gmail's CATEGORY_PROMOTIONS label point to bulk mail, but bulk mail can still be important (a bank alert, a receipt, a flight change). Someone the person has written to, or a conversation they are part of, is never junk. When unsure, choose important: hiding something they needed is far worse than showing them one more email. For important mail, set section to null.
 
@@ -302,7 +304,7 @@ pub fn parse_response(resp: &Value, asked: &[TriageInput]) -> Result<Vec<Verdict
 /// is part of, and security mail all stay in the inbox. Advertising can go on
 /// a fairly sure call; a newsletter or notice only on a sure one.
 pub fn apply_policy(v: &Verdict, input: &TriageInput) -> Category {
-    if v.kind == "security" || input.in_conversation || input.user_sent_to {
+    if v.kind == "security" || v.kind == "code" || input.in_conversation || input.user_sent_to {
         return Category::Important;
     }
     match v.category {
@@ -483,6 +485,12 @@ mod tests {
         let mut i = input("a");
         i.user_sent_to = true;
         assert_eq!(apply_policy(&v, &i), Category::Important);
+    }
+
+    #[test]
+    fn a_code_is_never_junk() {
+        let v = verdict("a", Category::Promotion, Confidence::High, "code");
+        assert_eq!(apply_policy(&v, &input("a")), Category::Important);
     }
 
     #[test]

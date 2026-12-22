@@ -86,6 +86,8 @@ export interface SmartRule {
 }
 
 export const JUNK_PREFIX = 'Junk/';
+/** One-time codes and verification emails; each goes to Junk after 3 days. */
+export const CODES_FOLDER = 'Codes';
 
 export interface AiInfo {
   source: 'ant' | 'keychain' | 'env' | null;
