@@ -149,11 +149,14 @@
 .welcome-card p { font-size: var(--text-md); line-height: 24px; color: var(--ink-2); }
 .welcome-card small { font-size: var(--text-xs); color: var(--ink-2); }
 
-@media (max-width: 1100px) { .mailbox { grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); } }
+/* Measured by the room mail has, which the agent's sidebar can take from. */
+@container mail (max-width: 900px) { .mailbox { grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); } }
 /* One at a time: the list, or the email opened from it. */
-@media (max-width: 760px) {
+@container mail (max-width: 640px) {
   .mailbox { grid-template-columns: minmax(0, 1fr); }
   .mail-list-pane { border-right: none; }
   .mailbox:not(.is-reading) .mail-reader-pane, .mailbox.is-reading .mail-list-pane { display: none; }
   .reader-meta { padding: 16px 16px 12px; }
+  .mail-text { padding-inline: 16px; }
+  .reader-files { padding-inline: 16px; }
 }

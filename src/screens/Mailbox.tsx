@@ -47,6 +47,7 @@ export function Mailbox({
   onDiscard,
   onAskAttachment,
   onCountsChanged,
+  peek,
 }: {
   view: View;
   searching?: boolean;
@@ -60,6 +61,8 @@ export function Mailbox({
   onDiscard: (email: ReaderEmail) => void;
   onAskAttachment: (email: ReaderEmail, filename: string) => void;
   onCountsChanged: () => void;
+  /** An email opened from the chat; it takes the reader's place here. */
+  peek: ReaderEmail | null;
 }) {
   const [where, setWhere] = useState<MailView>('important');
   const [finding, setFinding] = useState(false);
@@ -86,6 +89,10 @@ export function Mailbox({
     if (!searching) setQuery('');
     setFinding(false);
   }, [key, searching]);
+
+  useEffect(() => {
+    if (peek) setOpen(peek);
+  }, [peek]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), query ? 180 : 0);

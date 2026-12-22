@@ -13,19 +13,16 @@ const MAX_HEIGHT = 240;
 const PICK = 8;
 
 /**
- * Where a message to Claude is written. On the chat's own page it carries
- * the two pickers, how changes are applied and which model answers; in the
- * docked panel there's only room for the message.
+ * Where a message to Claude is written, with the two pickers under it: how
+ * changes are applied, and which model answers.
  */
 export function Composer({
   ai,
   onAiChanged,
-  compact = false,
   placeholder,
 }: {
   ai: AiInfo | null;
   onAiChanged: () => Promise<void>;
-  compact?: boolean;
   placeholder: string;
 }) {
   const chat = useChat();
@@ -84,7 +81,7 @@ export function Composer({
 
   return (
     <form
-      className={`composer ${compact ? 'is-compact' : ''}`}
+      className="composer"
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -105,7 +102,6 @@ export function Composer({
       <textarea
         ref={input}
         rows={1}
-        autoFocus
         value={chat.draft}
         aria-label="Send a message to Claude"
         placeholder={waiting ? 'Apply or decline the change first' : connected ? placeholder : 'Connect Claude in Settings to start'}
@@ -114,12 +110,10 @@ export function Composer({
         disabled={(waiting && !busy) || !connected}
       />
       <div className="composer-row">
-        {!compact && (
-          <div className="composer-pickers">
-            <ApplyPicker />
-            {ai && connected && <ModelPicker ai={ai} onChanged={onAiChanged} />}
-          </div>
-        )}
+        <div className="composer-pickers">
+          <ApplyPicker />
+          {ai && connected && <ModelPicker ai={ai} onChanged={onAiChanged} />}
+        </div>
         <div className="composer-actions">
           <EmailPicker disabled={!connected} />
           {busy ? (

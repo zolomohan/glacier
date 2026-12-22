@@ -4,8 +4,8 @@ import { CardArt } from './Mark';
 import { MenuList, Popover } from './Popover';
 import { JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
 
-/** Where the app is: the agent's page, a mail screen, search, or a folder by id. */
-export type Route = 'chat' | 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
+/** Where the app is: a mail screen, search, or a folder by id. */
+export type Route = 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
 
 export const folderRoute = (id: number): Route => `folder:${id}`;
 export const folderOf = (route: Route): number | null => (route.startsWith('folder:') ? Number(route.slice(7)) : null);
@@ -13,8 +13,8 @@ export const folderOf = (route: Route): number | null => (route.startsWith('fold
 const CARD_KEY = 'glacier.card.hidden';
 
 /**
- * The column down the left: the account, then the mail Claude has sorted
- * and the agent, the folders it keeps, and Junk by section.
+ * The column down the left: the account, then the mail Claude has sorted,
+ * the folders it keeps, and Junk by section.
  */
 export function Sidebar({
   route,
@@ -90,7 +90,6 @@ export function Sidebar({
           {item('important', 'Important', 'inbox', counts?.important_unread)}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
-          {item('chat', 'Agent', 'mouse-pointer-2')}
         </nav>
 
         <NavGroup label="Smart folders" storageKey="smart">

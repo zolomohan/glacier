@@ -14,6 +14,7 @@
 .titlebar-drag { position: absolute; inset: 0 0 auto 0; height: var(--titlebar-h); z-index: 5; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.stage { display: flex; flex: 1; min-height: 0; }
 .panel {
   position: relative;
   flex: 1;
@@ -25,7 +26,8 @@
   box-shadow: var(--shadow-low);
   overflow: hidden;
 }
-.app.is-bare:not(.is-drawer) .panel { margin-left: 8px; }
+.mail-panel { min-width: 0; container: mail / inline-size; }
+.app.is-bare:not(.is-drawer) .mail-panel { margin-left: 8px; }
 
 /* ------------------------------------------------------------ round
    The icon button used everywhere: a circle that only shows itself when
@@ -359,8 +361,8 @@ input::placeholder, textarea::placeholder { color: var(--ink-4); opacity: 1; }
 @keyframes tip-in { from { opacity: 0; } }
 
 /* ------------------------------------------------------------ narrower
-   Under 880 the panel takes the window and the sidebar slides over it;
-   under 640 the foot goes too. */
+   Under 880 the panel takes the window and the sidebar slides over it.
+   (Under 1000 the agent already does, from the right.) */
 .drawer-scrim { position: fixed; inset: 0; z-index: 40; background: var(--scrim); }
 .drawer {
   width: var(--drawer-w);
@@ -373,7 +375,4 @@ input::placeholder, textarea::placeholder { color: var(--ink-4); opacity: 1; }
 .drawer .sidebar { width: 100%; }
 @media (max-width: 880px) {
   .panel { margin: 0; border-width: 0 0 var(--hairline); border-radius: 0; box-shadow: none; }
-}
-@media (max-width: 640px) {
-  .foot { display: none; }
 }

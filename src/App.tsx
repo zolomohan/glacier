@@ -6,10 +6,10 @@ import { Toasts } from './components/Toasts';
 import { Icon } from './components/Icon';
 import { Button } from './components/ui';
 import { Mark } from './components/Mark';
-import { AgentDock } from './components/AgentDock';
+import { AgentGrip, useAgentWidth } from './components/AgentGrip';
 import { Footer, SidebarControl } from './components/Shell';
 import { Tooltips } from './components/Tooltips';
-import { Reader, type ReaderEmail } from './components/Reader';
+import type { ReaderEmail } from './components/Reader';
 import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
@@ -25,6 +25,9 @@ const BACKGROUND_SYNC_MS = 3 * 60 * 1000;
 /** Too narrow for the sidebar to stand beside the panel: it slides over it. */
 const DRAWER = '(max-width: 880px)';
 const SIDEBAR_KEY = 'glacier.sidebar';
+/** Too narrow for mail and the agent side by side: the agent slides over. */
+const AGENT_OVER = '(max-width: 1000px)';
+const AGENT_KEY = 'glacier.agent';
 
 const THEME_KEY = 'glacier.appearance';
 type Theme = 'light' | 'dark';
@@ -64,16 +67,26 @@ export default function App() {
   const [counts, setCounts] = useState<Counts | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [rules, setRules] = useState<SmartRule[]>([]);
-  const [route, setRoute] = useState<Route>('chat');
+  const [route, setRoute] = useState<Route>('important');
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [syncing, setSyncing] = useState(false);
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [connecting, setConnecting] = useState(false);
-  /** An email opened from the chat, read beside it. */
+  /** An email opened from the chat, to read where mail is read. */
   const [peek, setPeek] = useState<ReaderEmail | null>(null);
   const [settings, setSettings] = useState<Section | null>(null);
-  const [dock, setDock] = useState(false);
+  const over = useMediaQuery(AGENT_OVER);
+  const [agentOver, setAgentOver] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(() => {
+    try {
+      return localStorage.getItem(AGENT_KEY) !== 'hidden';
+    } catch {
+      return true;
+    }
+  });
+  const [agentWidth, setAgentWidth] = useAgentWidth();
+  const agentShown = over ? agentOver : agentOpen;
   const drawer = useMediaQuery(DRAWER);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
@@ -95,6 +108,23 @@ export default function App() {
       return !c;
     });
   }, [drawer]);
+
+  const keepAgent = (open: boolean) => {
+    if (over) return setAgentOver(open);
+    setAgentOpen(open);
+    try {
+      localStorage.setItem(AGENT_KEY, open ? 'shown' : 'hidden');
+    } catch {
+      /* this visit only */
+    }
+  };
+  const hideAgent = () => keepAgent(false);
+  /** Brings the agent's sidebar up, ready to be written to. */
+  const showAgent = () => {
+    setDrawerOpen(false);
+    keepAgent(true);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true }));
+  };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -199,22 +229,21 @@ export default function App() {
   const go = (to: Route) => {
     setPeek(null);
     setDrawerOpen(false);
-    if (to === 'chat') setDock(false);
     setRoute(to);
   };
 
   const startChat = () => {
     newChat();
-    go('chat');
+    showAgent();
   };
 
   const makeFolder = () => {
-    go('chat');
+    showAgent();
     prefill('Make a folder for ');
   };
 
   // ⌘K opens a fresh chat from anywhere, ⌘, the settings, / the search,
-  // and [ puts the sidebar away or brings it back.
+  // and [ and ] put the left and right sidebars away or bring them back.
   useEffect(() => {
     if (!account) return;
     const onKey = (e: KeyboardEvent) => {
@@ -225,6 +254,8 @@ export default function App() {
         : mod || e.altKey || typing(e) || settings ? null
         : e.key === '/' ? () => go('search')
         : e.key === '[' ? toggleSidebar
+        : e.key === ']' ? () => (agentShown ? hideAgent() : showAgent())
+        : e.key === 'Escape' && over && agentOver ? hideAgent
         : e.key === 'Escape' && drawerOpen ? () => setDrawerOpen(false)
         : null;
       if (!act) return;
@@ -233,15 +264,15 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [account, settings, drawerOpen, toggleSidebar]);
+  }, [account, settings, drawerOpen, toggleSidebar, over, agentShown]);
 
-  /** From a mail screen this docks a new chat about the email beside it;
-   *  from the chat it asks in the conversation that's open. */
+  /** Hands the email to the chat that's open beside it, or to a new one
+   *  when the agent was put away. */
   const askAbout = (email: ReaderEmail) => {
     const picked = [{ id: email.id, from: email.fromName || email.from, subject: email.subject ?? '' }];
-    if (route === 'chat') return pickEmails(picked);
-    bringEmails(picked);
-    setDock(true);
+    if (agentShown) pickEmails(picked);
+    else bringEmails(picked);
+    showAgent();
   };
 
   const askAttachment = (email: ReaderEmail, filename: string) => {
@@ -249,10 +280,15 @@ export default function App() {
     prefill(`What's in ${filename}?`);
   };
 
+  const openPeek = (email: ReaderEmail) => {
+    setAgentOver(false);
+    setPeek(email);
+  };
+
   const peekId = async (id: string) => {
     try {
       const row = await api.chatEmail(id);
-      if (row) setPeek(fromRow(row));
+      if (row) openPeek(fromRow(row));
       else toastError("That email isn't in Glacier's copy of your mail any more.");
     } catch (e) {
       toastError(errorText(e));
@@ -261,7 +297,7 @@ export default function App() {
 
   const discard = (email: ReaderEmail) => {
     bringEmails([{ id: email.id, from: email.fromName ? `${email.fromName} <${email.from}>` : email.from, subject: email.subject ?? '' }]);
-    go('chat');
+    showAgent();
     void ask(DISCARD);
   };
 
@@ -283,7 +319,7 @@ export default function App() {
       setAccount(await api.currentAccount());
       newChat();
       setSettings(null);
-      go('chat');
+      go('important');
     } catch (e) {
       toastError(errorText(e));
     }
@@ -294,11 +330,6 @@ export default function App() {
 
   const folderId = folderOf(route);
   const folder = folderId !== null ? folders.find((f) => f.id === folderId) : undefined;
-
-  const openPeek = (email: ReaderEmail) => {
-    if (route !== 'chat') go('chat');
-    setPeek(email);
-  };
 
   const sidebar = (
     <Sidebar
@@ -318,50 +349,27 @@ export default function App() {
     />
   );
 
+  const agent = (
+    // The left sidebar's button belongs to the mail panel alone.
+    <SidebarControl.Provider value={{ hidden: false, show: toggleSidebar }}>
+      <Chat
+        ai={ai}
+        onAiChanged={loadAi}
+        onOpenSettings={setSettings}
+        onOpenEmail={(e) => openPeek(fromRow(e))}
+        onOpenEmailId={(id) => void peekId(id)}
+        onClose={hideAgent}
+      />
+    </SidebarControl.Provider>
+  );
+
   return (
     <SidebarControl.Provider value={{ hidden: drawer || collapsed, show: toggleSidebar }}>
       <div className={`app ${drawer ? 'is-drawer' : ''} ${sidebarHidden ? 'is-bare' : ''}`}>
         {!drawer && !collapsed && sidebar}
         <main className="main">
-          <div className="panel">
-            {route === 'chat' ? (
-              <div className={`chat-layout ${peek ? 'has-peek' : ''}`}>
-                <Chat
-                  ai={ai}
-                  onAiChanged={loadAi}
-                  onOpenSettings={setSettings}
-                  onOpenEmail={(e) => setPeek(fromRow(e))}
-                  onOpenEmailId={(id) => void peekId(id)}
-                />
-                <AnimatePresence>
-                  {peek && (
-                    <motion.aside
-                      className="chat-peek"
-                      initial={{ opacity: 0, x: 24 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      exit={{ opacity: 0, x: 24 }}
-                      transition={ease}
-                    >
-                      <Reader
-                        email={peek}
-                        onGone={() => {
-                          setPeek(null);
-                          mailChanged();
-                        }}
-                        onChanged={(p) => {
-                          setPeek((e) => (e ? { ...e, ...p } : e));
-                          void loadSide();
-                        }}
-                        onAsk={askAbout}
-                        onDiscard={discard}
-                        onAskAttachment={askAttachment}
-                        onClose={() => setPeek(null)}
-                      />
-                    </motion.aside>
-                  )}
-                </AnimatePresence>
-              </div>
-            ) : (
+          <div className="stage">
+            <div className="panel mail-panel">
               <Mailbox
                 key={route === 'search' ? 'search' : 'mail'}
                 view={folderId !== null ? { folder: folderId } : route === 'search' ? 'important' : (route as MailView)}
@@ -375,33 +383,47 @@ export default function App() {
                 onDiscard={discard}
                 onAskAttachment={askAttachment}
                 onCountsChanged={loadSide}
+                peek={peek}
               />
+            </div>
+            {agentShown && !over && (
+              <>
+                <AgentGrip width={agentWidth} onWidth={setAgentWidth} />
+                <aside className="panel agent-side" aria-label="Agent" style={{ width: agentWidth }}>
+                  {agent}
+                </aside>
+              </>
             )}
           </div>
           <Footer
             status={progress && progress.stage !== 'done' && <SyncStatus progress={progress} />}
-            agentOpen={dock}
-            onAgent={() => {
-              if (route === 'chat') document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus();
-              else setDock((o) => !o);
-            }}
-            onChatOpened={() => route !== 'chat' && setDock(true)}
+            agentOpen={agentShown}
+            onAgent={() => (agentShown ? hideAgent() : showAgent())}
+            onChatOpened={showAgent}
           />
         </main>
         <AnimatePresence>
-          {dock && route !== 'chat' && (
-            <AgentDock
-              ai={ai}
-              onAiChanged={loadAi}
-              onMinimize={() => setDock(false)}
-              onClose={() => setDock(false)}
-              onExpand={() => go('chat')}
-              onOpenEmail={(e) => openPeek(fromRow(e))}
-              onOpenEmailId={(id) => {
-                go('chat');
-                void peekId(id);
-              }}
-            />
+          {over && agentOver && (
+            <motion.div
+              key="agent"
+              className="drawer-scrim"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              onMouseDown={(e) => e.target === e.currentTarget && hideAgent()}
+            >
+              <motion.aside
+                className="drawer is-right"
+                aria-label="Agent"
+                initial={{ x: '100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '100%' }}
+                transition={ease}
+              >
+                {agent}
+              </motion.aside>
+            </motion.div>
           )}
           {drawer && drawerOpen && (
             <motion.div

@@ -44,7 +44,7 @@ export function Footer({
   return (
     <footer className="foot">
       <div className="foot-status">{status}</div>
-      <button className={`foot-agent ${agentOpen ? 'is-open' : ''}`} onClick={onAgent} aria-expanded={agentOpen}>
+      <button className={`foot-agent ${agentOpen ? 'is-open' : ''}`} onClick={onAgent} aria-expanded={agentOpen} data-tip={agentOpen ? 'Hide agent' : 'Show agent'} data-tip-key="]">
         <Icon name="mouse-pointer-2" size={14} strokeWidth={2.2} />
         Agent
       </button>

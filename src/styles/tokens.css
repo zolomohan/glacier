@@ -74,11 +74,9 @@
   --footer-h: 36px;
   --column: 712px;
   --list-w: 400px;
-  --dock-w: 400px;
-  --dock-h: 600px;
   --titlebar-h: 38px;
   /* Breakpoints, which media queries can't read from here:
-     880px the sidebar becomes a drawer, 640px the footer goes. */
+     1000px the agent slides over mail, 880px the sidebar becomes a drawer. */
 
   /* ---- motion */
   --ease: cubic-bezier(0.25, 0.46, 0.45, 0.94);
@@ -110,9 +108,6 @@
   --menu-sep: lch(92 0.8 272);
   --menu-active: lch(95 0.6 272);
 
-  --dock: lch(98.4 0.3 272);
-  --dock-top: lch(95.4 0.4 272);
-  --dock-field: lch(100 0 272);
   --modal: lch(98.6 0.3 272);
   --modal-nav: lch(96.4 0.4 272);
   --modal-card: lch(100 0 272);
@@ -163,9 +158,6 @@
   --menu-sep: lch(20.28 1.93 272);
   --menu-active: lch(20.82 1.3 272);
 
-  --dock: lch(9.232 0.85 272);
-  --dock-top: lch(6.307 0.85 272);
-  --dock-field: lch(12.72 0.85 272);
   --modal: lch(9.232 0.85 272);
   --modal-nav: lch(7.8 0.85 272);
   --modal-card: lch(12.945 1.3 272);

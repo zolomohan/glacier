@@ -84,8 +84,8 @@ interface State {
   decisions: Record<string, boolean>;
   error: string | null;
   returned: string | null;
-  /** What's typed and not sent, so it follows the chat between the page and
-   *  the docked panel. */
+  /** What's typed and not sent, so it's still there when the agent is put
+   *  away and brought back. */
   draft: string;
 }
 

@@ -10,7 +10,7 @@ import { ask, newChat, useChat } from '../lib/chat';
 import type { AiInfo, EmailRow } from '../lib/api';
 
 /** What the empty chat offers to start with. */
-export const EXAMPLES: { icon: string; title: string; body: string; prompt: string }[] = [
+const EXAMPLES: { icon: string; title: string; body: string; prompt: string }[] = [
   {
     icon: 'clock-3',
     title: 'Catch me up',
@@ -34,8 +34,9 @@ export const EXAMPLES: { icon: string; title: string; body: string; prompt: stri
 const EXAMPLES_KEY = 'glacier.examples.hidden';
 
 /**
- * The agent's page: a greeting and a place to write when the chat is empty,
- * the conversation with the composer held under it once there is one.
+ * The agent, in the sidebar down the right: a greeting and some places to
+ * start when the chat is empty, the conversation once there is one, and the
+ * composer held under both.
  */
 export function Chat({
   ai,
@@ -43,29 +44,35 @@ export function Chat({
   onOpenSettings,
   onOpenEmail,
   onOpenEmailId,
+  onClose,
 }: {
   ai: AiInfo | null;
   onAiChanged: () => Promise<void>;
   onOpenSettings: (section: 'claude' | 'folders') => void;
   onOpenEmail: (email: EmailRow) => void;
   onOpenEmailId: (id: string) => void;
+  onClose: () => void;
 }) {
   const chat = useChat();
   const [listOpen, setListOpen] = useState(false);
   const title = useRef<HTMLButtonElement>(null);
   const connected = ai?.source != null;
   const fresh = isFresh(chat);
-  const composer = <Composer ai={ai} onAiChanged={onAiChanged} placeholder="What would you like to do or ask about?" />;
 
   return (
     <div className="agent">
       <PanelHeader
         actions={
-          chat.chatId && (
-            <button className="round is-md" onClick={newChat} aria-label="New chat" data-tip="New chat" data-tip-key="⌘K">
-              <Icon name="square-pen" size={14} strokeWidth={2.2} />
+          <>
+            {chat.chatId && (
+              <button className="round is-md" onClick={newChat} aria-label="New chat" data-tip="New chat" data-tip-key="⌘K">
+                <Icon name="square-pen" size={14} strokeWidth={2.2} />
+              </button>
+            )}
+            <button className="round is-md" onClick={onClose} aria-label="Hide agent" data-tip="Hide agent" data-tip-key="]">
+              <Icon name="x" size={14} strokeWidth={2.2} />
             </button>
-          )
+          </>
         }
       >
         <button ref={title} className="title-button" aria-expanded={listOpen} aria-label="Switch chat" onClick={() => setListOpen((o) => !o)}>
@@ -75,8 +82,8 @@ export function Chat({
         <ChatHistory open={listOpen} onClose={() => setListOpen(false)} anchor={title} />
       </PanelHeader>
 
-      {fresh ? (
-        <div className="agent-body is-fresh">
+      <div className={`agent-body ${fresh ? 'is-fresh' : ''}`}>
+        {fresh ? (
           <div className="agent-hero">
             <div className="agent-greeting">
               <Mark size={336} className="agent-mark" />
@@ -84,7 +91,6 @@ export function Chat({
                 Introducing Glacier Agent
               </motion.h3>
             </div>
-            {composer}
             {ai && (
               <div className="agent-setup">
                 <button className="pill" onClick={() => onOpenSettings(connected ? 'folders' : 'claude')}>
@@ -95,15 +101,15 @@ export function Chat({
             )}
             <Examples disabled={!connected} />
           </div>
-        </div>
-      ) : (
-        <div className="agent-body">
+        ) : (
           <div className="agent-thread">
             <Conversation onOpenEmail={onOpenEmail} onOpenEmailId={onOpenEmailId} />
-            <div className="agent-composer">{composer}</div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+      <div className="agent-composer">
+        <Composer ai={ai} onAiChanged={onAiChanged} placeholder="What would you like to do or ask about?" />
+      </div>
     </div>
   );
 }

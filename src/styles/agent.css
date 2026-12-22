@@ -1,10 +1,23 @@
 /* =================================================================
-   The agent: its page, the composer, and the panel it docks in.
+   The agent: its sidebar down the right, and the composer.
    ================================================================= */
 
-.chat-layout { display: grid; grid-template-columns: minmax(0, 1fr); height: 100%; }
-.chat-layout.has-peek { grid-template-columns: minmax(0, 1fr) minmax(380px, 46%); }
-.chat-peek { min-width: 0; height: 100%; border-left: var(--hairline) solid var(--line-soft); overflow: hidden; }
+.agent-side { flex: none; min-width: 320px; max-width: calc(100% - 400px); container: agent / inline-size; }
+.drawer.is-right { margin-left: auto; width: 440px; border-radius: var(--r-xl) 0 0 var(--r-xl); container: agent / inline-size; overflow: hidden; }
+
+/* The gap between the two panels is the handle; the line shows on use. */
+.agent-grip { position: relative; z-index: 2; flex: none; width: 8px; margin: 8px 0 0 -8px; outline: none; cursor: col-resize; touch-action: none; }
+.agent-grip::after {
+  content: '';
+  position: absolute;
+  inset: 12px 3px;
+  border-radius: var(--r-full);
+  background: var(--ink-4);
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+.agent-grip:hover::after { opacity: 1; }
+.agent-grip:is(.is-dragging, :focus-visible)::after { opacity: 1; background: var(--accent); }
 
 .agent {
   display: flex;
@@ -14,14 +27,14 @@
   height: 100%;
   background: linear-gradient(var(--panel), var(--panel-end));
 }
-.agent-body { flex: 1; min-height: 0; padding: 0 24px; overflow-y: auto; }
+.agent-body { flex: 1; min-height: 0; padding: 0 16px; overflow-y: auto; }
 .agent-body.is-fresh { display: flex; overflow-x: hidden; }
 
 /* `margin: auto` rather than centring, so a short window scrolls from the
    top instead of cutting the greeting off. */
-.agent-hero { width: 100%; max-width: var(--column); margin: auto; padding: 0 0 77px; }
+.agent-hero { width: 100%; max-width: var(--column); margin: auto; padding: 150px 0 16px; }
 .agent-hero > * { position: relative; }
-.agent-greeting { display: grid; justify-items: center; padding-bottom: 25.5px; }
+.agent-greeting { display: grid; justify-items: center; padding-bottom: 20px; }
 .agent-greeting h3 {
   position: relative;
   font-size: var(--text-lg);
@@ -45,7 +58,7 @@
   -webkit-mask-image: linear-gradient(#000, transparent 60%);
   mask-image: linear-gradient(#000, transparent 60%);
 }
-.agent-setup { display: flex; justify-content: center; padding-top: 12px; }
+.agent-setup { display: flex; justify-content: center; }
 
 .examples { padding-top: 12px; }
 .examples header { display: flex; align-items: center; justify-content: space-between; height: 24px; margin-bottom: 12px; padding: 0 10px 0 16px; font-size: var(--text-xs); color: var(--ink-2); }
@@ -68,14 +81,18 @@
 .example strong { margin-top: 28px; font-size: var(--text-sm); line-height: 15.5px; font-weight: var(--weight-medium); color: var(--ink-strong); }
 .example span { font-size: var(--text-xs); line-height: 18px; color: var(--ink-2); text-wrap: balance; }
 
-.agent-thread { display: flex; flex-direction: column; min-height: 100%; max-width: var(--column); margin: 0 auto; padding-top: 32px; }
-.agent-thread .ask-log { flex: 1; padding-bottom: 32px; }
-.agent-composer {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  padding-bottom: 16px;
-  background: linear-gradient(transparent, var(--panel-end) 24px);
+.agent-thread { max-width: var(--column); margin: 0 auto; padding: 20px 0 24px; }
+.agent-composer { flex-shrink: 0; width: 100%; max-width: calc(var(--column) + 24px); margin: 0 auto; padding: 0 12px 12px; }
+
+/* Too narrow for three cards abreast: a short list instead. */
+@container agent (max-width: 560px) {
+  .example-cards { grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
+  .example { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--s-5); min-height: 0; padding: 11px 14px; }
+  .example svg { grid-row: 1 / 3; margin-top: 1px; }
+  .example strong { margin: 0; }
+  .example span { line-height: 16px; }
+  .apc-rows, .apc-letter, .apc-rule { margin-left: 16px; }
+  .ask-q-bubble { max-width: 90%; }
 }
 
 /* ------------------------------------------------------------ composer */
@@ -138,12 +155,11 @@
 }
 .send.is-ready { background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-low); }
 .send.is-ready:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
-.composer.is-compact { background: var(--dock-field); padding: 10px 9px 9px; }
-.composer.is-compact textarea { margin-bottom: 14px; padding: 0; font-size: var(--text-sm); line-height: 20px; min-height: 20px; letter-spacing: 0; }
 
 /* ------------------------------------------------------------ what's said */
 .ask-file { max-width: 100%; border-radius: var(--r-sm); background: var(--surface-3); font-size: var(--text-xs); }
-.ask-file-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-q-files, .ask-file { min-width: 0; max-width: 100%; }
+.ask-file-name { min-width: 0; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-email-link {
   display: inline;
   padding: 0;
@@ -193,62 +209,3 @@
 .apc-rule-label { display: inline-flex; align-items: center; gap: var(--s-2); margin-bottom: 4px; font-size: var(--text-xs); color: var(--ink-2); }
 .apc-actions { padding: 10px 12px; border-top: var(--hairline) solid var(--line); background: none; }
 .ask-pending-card.is-junk .apc-badge { background: var(--red-soft); color: var(--red); }
-
-/* ------------------------------------------------------------ docked */
-.dock {
-  position: fixed;
-  right: 32px;
-  bottom: 34px;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  width: var(--dock-w);
-  height: min(var(--dock-h), calc(100vh - 60px));
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--r-xl) var(--r-xl) 16px 16px;
-  background: var(--dock);
-  box-shadow: var(--shadow-pop);
-  transform-origin: bottom right;
-  overflow: hidden;
-}
-.dock-head { display: flex; align-items: center; gap: var(--s-1); flex-shrink: 0; height: 48px; padding: 0 6px 0 18px; }
-.dock-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--ink-strong); }
-.dock-body {
-  flex: 1;
-  min-height: 0;
-  margin: 0 4px;
-  padding: 16px 12px;
-  border-radius: var(--r-md) var(--r-md) 0 0;
-  background: linear-gradient(var(--dock-top), var(--dock));
-  overflow: hidden auto;
-}
-.dock-body .chat-md, .dock-body .ask-q-bubble { font-size: var(--text-sm); line-height: 20px; letter-spacing: 0; }
-.dock-body :is(.apc-rows, .apc-letter, .apc-rule) { margin-left: 16px; }
-.dock-foot { padding: 0 8px 8px; }
-.dock-hello { position: relative; display: flex; flex-direction: column; align-items: center; min-height: 100%; padding-top: 145px; text-align: center; }
-.dock-hello h3 { position: relative; margin-top: 10px; font-size: var(--text-sm); line-height: 15.5px; font-weight: var(--weight-medium); color: var(--ink-strong); }
-.dock-hello p { position: relative; margin-top: 9px; font-size: var(--text-sm); line-height: 15.5px; color: var(--ink-2); }
-.dock-chips { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 18px; }
-
-.ripple { position: relative; width: 14px; height: 14px; }
-.ripple svg { display: block; }
-.ripple span { position: absolute; color: var(--ink-4); opacity: 0; animation: ripple 1.6s var(--ease) both; }
-@keyframes ripple {
-  0%, 100% { opacity: 0; transform: scale(0.9); }
-  30% { opacity: 0.45; transform: scale(1); }
-}
-@media (prefers-reduced-motion: reduce) { .ripple span { display: none; } }
-
-/* ------------------------------------------------------------ narrower */
-@media (max-width: 1100px) {
-  .chat-layout.has-peek { grid-template-columns: minmax(0, 1fr); }
-  .chat-layout.has-peek > .agent { display: none; }
-  .chat-peek { border-left: none; }
-}
-@media (max-width: 640px) {
-  .agent-body { padding: 0 12px; }
-  .agent-composer { padding-bottom: 12px; }
-  .dock { inset: auto 8px 8px; width: auto; }
-  .apc-rows, .apc-letter, .apc-rule { margin-left: 16px; }
-  .ask-q-bubble { max-width: 90%; }
-}
