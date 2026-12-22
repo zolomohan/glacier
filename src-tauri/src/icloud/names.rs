@@ -10,7 +10,10 @@ use crate::gmail::JUNK_PREFIX;
 /// Where the app's sections of Junk live on the server. iCloud's own Junk
 /// folder is its spam folder and empties itself after 30 days, so discarded
 /// mail the user may want again can't go inside it.
-pub const JUNK_ROOT: &str = "Glacier Junk";
+pub const JUNK_ROOT: &str = "pgeon Junk";
+/// What it was called when the app was Glacier. The app renames it, and still
+/// knows it by this name if the server wouldn't.
+pub const OLD_JUNK_ROOT: &str = "Glacier Junk";
 
 /// IMAP's own flavour of UTF-7: base64 with `,` for `/`, and no padding.
 const B64: GeneralPurpose = GeneralPurpose::new(
@@ -83,15 +86,15 @@ pub fn from_wire(wire: &str, delimiter: &str) -> String {
     } else {
         wire.split(delimiter).map(decode_utf7).collect::<Vec<_>>().join("/")
     };
-    if path.eq_ignore_ascii_case(JUNK_ROOT) {
-        return JUNK_PREFIX.trim_end_matches('/').to_string();
-    }
-    match path.get(..JUNK_ROOT.len() + 1) {
-        Some(head) if head.eq_ignore_ascii_case(&format!("{JUNK_ROOT}/")) => {
-            format!("{JUNK_PREFIX}{}", &path[JUNK_ROOT.len() + 1..])
+    for root in [JUNK_ROOT, OLD_JUNK_ROOT] {
+        if path.eq_ignore_ascii_case(root) {
+            return JUNK_PREFIX.trim_end_matches('/').to_string();
         }
-        _ => path,
+        if path.get(..root.len() + 1).is_some_and(|head| head.eq_ignore_ascii_case(&format!("{root}/"))) {
+            return format!("{JUNK_PREFIX}{}", &path[root.len() + 1..]);
+        }
     }
+    path
 }
 
 /// The server's name for a folder of the app's.
@@ -154,9 +157,11 @@ mod tests {
 
     #[test]
     fn junk_sections_stay_out_of_iclouds_own_junk() {
-        assert_eq!(to_wire("Junk/Promotions", "/"), "Glacier Junk/Promotions");
-        assert_eq!(from_wire("Glacier Junk/Promotions", "/"), "Junk/Promotions");
-        assert_eq!(from_wire("Glacier Junk", "/"), "Junk");
+        assert_eq!(to_wire("Junk/Promotions", "/"), "pgeon Junk/Promotions");
+        for root in ["pgeon Junk", "Glacier Junk"] {
+            assert_eq!(from_wire(&format!("{root}/Promotions"), "/"), "Junk/Promotions");
+            assert_eq!(from_wire(root, "/"), "Junk");
+        }
         assert_eq!(from_wire("Receipts.Uber", "."), "Receipts/Uber");
         assert_eq!(to_wire("Receipts/Uber v2.0", "."), "Receipts.Uber v2 0");
     }

@@ -1,7 +1,14 @@
-# Tauri + React + Typescript
+# pgeon
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+An email app for the Mac with Claude at the centre, built with Tauri, React and TypeScript.
 
-## Recommended IDE Setup
+    yarn install
+    yarn tauri dev      # run it
+    yarn tauri build    # make pgeon.app
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+The app used to be called who-dis, then Glacier. The bundle identifier, the
+Keychain services and the database file keep the first name, because saved mail
+and sign-ins are found by it.
+
+The app icon is `src-tauri/icons/pgeon.icon`, which opens in Icon Composer.
+Building it needs Xcode 26 or later.

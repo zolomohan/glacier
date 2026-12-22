@@ -88,7 +88,7 @@ function SignIn({ known, onClose, onConnected }: { known?: string; onClose: () =
     >
       <h2>{known ? 'Sign in to iCloud again' : 'Add an iCloud account'}</h2>
       <p>
-        Apple has other mail apps sign in with an app-specific password. Glacier only uses it for mail, and you can turn it
+        Apple has other mail apps sign in with an app-specific password. pgeon only uses it for mail, and you can turn it
         off at any time.
       </p>
       <ol>
@@ -99,7 +99,7 @@ function SignIn({ known, onClose, onConnected }: { known?: string; onClose: () =
           and sign in
         </li>
         <li>Under Sign-In and Security, choose App-Specific Passwords</li>
-        <li>Make one called Glacier, and paste it here</li>
+        <li>Make one called pgeon, and paste it here</li>
       </ol>
       <label>
         iCloud address

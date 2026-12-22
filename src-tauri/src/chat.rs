@@ -57,7 +57,7 @@ fn read_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "find_emails",
-            "description": "Search the user's mailbox (the local copy Glacier keeps of their Gmail). \
+            "description": "Search the user's mailbox (the local copy pgeon keeps of their Gmail). \
 Returns the newest matching emails first, with Claude's triage category and one-line reason for each, and the total count. \
 Use it for any question about what's in the mailbox. Combine filters freely.",
             "input_schema": {
@@ -1039,7 +1039,7 @@ fn in_words_of(provider: Provider, text: &str) -> String {
 fn system_prompt(account: &str, provider: Provider) -> String {
     let provider = provider.name();
     format!(
-        "You are Glacier, the email assistant in a desktop mail app. You work in {account}'s {provider} through the tools here; this chat is the main way they use their email.
+        "You are pgeon, the email assistant in a desktop mail app. You work in {account}'s {provider} through the tools here; this chat is the main way they use their email.
 
 Every new email is triaged by Claude one of two ways: important (stays in the inbox) or junk (archived out of the inbox into a section of Junk: Junk/Promotions, Junk/Newsletters, Junk/Notifications or Junk/Social, unless a Junk rule of the user's claims it first). When unsure, triage keeps it important. Nothing is ever deleted. find_emails returns each email's bucket (\"promotion\" means junk) and a one-line reason.
 

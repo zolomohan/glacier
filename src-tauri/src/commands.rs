@@ -1783,7 +1783,7 @@ pub async fn ai_test(state: tauri::State<'_, AppState>) -> CmdResult<String> {
 #[tauri::command]
 pub async fn set_ai_model(state: tauri::State<'_, AppState>, model: String) -> CmdResult<()> {
     if !crate::ai::MODELS.contains(&model.as_str()) {
-        return Err(format!("{model} isn't one of the models Glacier offers."));
+        return Err(format!("{model} isn't one of the models pgeon offers."));
     }
     let db = state.db.lock().unwrap();
     db.set_ai_model(&model).map_err(|e| format!("{e:#}"))

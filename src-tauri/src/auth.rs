@@ -177,7 +177,7 @@ pub fn parse_redirect(request_line: &str) -> Result<Redirect> {
 /// The page shown in the browser once we have the code.
 fn closing_page(message: &str, detail: &str) -> String {
     let body = format!(
-        "<!doctype html><meta charset=utf-8><title>who-dis</title>\
+        "<!doctype html><meta charset=utf-8><title>pgeon</title>\
          <style>body{{font:16px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;\
          display:grid;place-items:center;height:100vh;margin:0;color:#111;background:#fafafa}}\
          div{{text-align:center}}h1{{font-size:20px;margin:0 0 8px}}\
@@ -502,7 +502,7 @@ async fn await_redirect(listener: &TcpListener) -> Result<Redirect> {
         let parsed = parse_redirect(request_line);
         let page = match &parsed {
             Ok(Redirect::Code { .. }) => {
-                closing_page("You're connected", "You can close this tab and return to who-dis.")
+                closing_page("You're connected", "You can close this tab and return to pgeon.")
             }
             Ok(Redirect::Denied { .. }) => {
                 closing_page("Sign-in cancelled", "Nothing was connected. You can close this tab.")

@@ -1,4 +1,4 @@
--- who-dis local store.
+-- pgeon local store.
 --
 -- Gmail is the source of truth for mail itself (§6). This database holds only
 -- what the gatekeeper needs to make and explain decisions, plus enough message

@@ -454,6 +454,7 @@ impl IcloudClient {
         })
         .await
         .context("listing the iCloud folders")?;
+        self.rename_old_junk(&mut c, &mut found).await?;
         c.done();
         if !found.iter().any(|(n, _, _)| n.eq_ignore_ascii_case("INBOX")) {
             bail!("iCloud didn't list an inbox");
@@ -516,6 +517,33 @@ impl IcloudClient {
             bail!("iCloud already uses the name {name} for a folder of its own. Pick another name.");
         }
         Ok(f.label)
+    }
+
+    /// Junk's shelf still under the app's old name goes to the new one, its
+    /// sections with it. The mail stays where it is, and if the server won't,
+    /// the old name goes on working.
+    async fn rename_old_junk(&self, c: &mut Conn, found: &mut [(String, String, Option<Role>)]) -> Result<()> {
+        let (old, new) = (names::OLD_JUNK_ROOT, names::JUNK_ROOT);
+        let Some(delimiter) = found.iter().find(|(wire, _, _)| wire == old).map(|(_, d, _)| d.clone()) else {
+            return Ok(());
+        };
+        if found.iter().any(|(wire, _, _)| wire.eq_ignore_ascii_case(new)) {
+            return Ok(());
+        }
+        // Not while it's open.
+        c.select("INBOX").await?;
+        if let Err(e) = c.command(&format!("RENAME {} {}", quote(old), quote(new))).await {
+            tracing::warn!("iCloud kept the folder {old} under its old name: {e:#}");
+            return Ok(());
+        }
+        let inside = format!("{old}{delimiter}");
+        for (wire, _, _) in found.iter_mut() {
+            if wire == old || (!delimiter.is_empty() && wire.starts_with(&inside)) {
+                *wire = format!("{new}{}", &wire[old.len()..]);
+                let _ = c.command(&format!("SUBSCRIBE {}", quote(wire))).await;
+            }
+        }
+        store::renamed(self.db.lock().unwrap().conn(), self.account_id, old, new, &delimiter)
     }
 
     async fn create(&self, wire: &str) -> Result<()> {

@@ -11,7 +11,7 @@ export type Section = 'claude' | 'folders' | 'account' | 'appearance';
 const GROUPS: { title: string; sections: { value: Section; label: string; icon: string }[] }[] = [
   { title: 'Preferences', sections: [{ value: 'appearance', label: 'Appearance', icon: 'sun' }] },
   {
-    title: 'Glacier Agent',
+    title: 'pgeon Agent',
     sections: [
       { value: 'claude', label: 'Claude', icon: 'sparkles' },
       { value: 'folders', label: 'Smart folders', icon: 'folder' },
@@ -21,7 +21,7 @@ const GROUPS: { title: string; sections: { value: Section; label: string; icon: 
 ];
 const LABELS = Object.fromEntries(GROUPS.flatMap((g) => g.sections.map((s) => [s.value, s.label]))) as Record<Section, string>;
 
-/** Everything Glacier can be set to, in a dialog over the screen it was opened from. */
+/** Everything pgeon can be set to, in a dialog over the screen it was opened from. */
 export function Settings({
   section,
   onSection,
@@ -124,7 +124,7 @@ export function Settings({
                       />
                     }
                   >
-                    How Glacier looks on this Mac
+                    How pgeon looks on this Mac
                   </Row>
                 </Group>
               )}
@@ -270,7 +270,7 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
           </Row>
       </Group>
 
-      <Group title="Sign in with Anthropic" hint="Recommended · no key stored in Glacier">
+      <Group title="Sign in with Anthropic" hint="Recommended · no key stored in pgeon">
           <div className="data-row">
             <div>
               <strong>
@@ -282,9 +282,9 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
               </strong>
               <p>
                 {ai?.antSignedIn
-                  ? 'Glacier asks ant for a short-lived token each time. When the sign-in runs out, run ant auth login again.'
+                  ? 'pgeon asks ant for a short-lived token each time. When the sign-in runs out, run ant auth login again.'
                   : ai?.antProblem ??
-                    "Glacier can use the sign-in of Anthropic's own command-line tool, so you approve access in your browser instead of pasting a key."}
+                    "pgeon can use the sign-in of Anthropic's own command-line tool, so you approve access in your browser instead of pasting a key."}
               </p>
               {!ai?.antSignedIn && (
                 <ol className="ai-howto">
@@ -324,7 +324,7 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
                 </Button>
               }
             >
-              {ai.antSignedIn ? 'Your sign-in is used first; the key is the fallback when it runs out.' : 'Glacier talks to Claude with this key.'}
+              {ai.antSignedIn ? 'Your sign-in is used first; the key is the fallback when it runs out.' : 'pgeon talks to Claude with this key.'}
             </Row>
           ) : (
             <div className="data-row ai-key-row">
@@ -477,7 +477,7 @@ function AccountPanel({
           setLeaving(null);
         }}
       >
-        Glacier forgets this account on this Mac, its saved chats included. Your mail in{' '}
+        pgeon forgets this account on this Mac, its saved chats included. Your mail in{' '}
         {leaving && PROVIDER_NAME[leaving.provider]} is left as it is.
       </Confirm>
     </>

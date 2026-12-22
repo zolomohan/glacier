@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------------
-   Glacier's design tokens.
+   pgeon's design tokens.
 
    Measured off Linear's agent page: near-black grounds with a breath of
    blue in them (hue 272), hairlines at half a pixel, Inter at 12 and 13,
@@ -24,6 +24,14 @@
   font-display: swap;
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
     U+2000-206F, U+20AC, U+2122, U+2190-2199, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* The name on the splash screen, and nowhere else. */
+@font-face {
+  font-family: 'Michroma';
+  src: url('/fonts/michroma-latin-400.woff2') format('woff2');
+  font-weight: 400;
+  font-display: block;
 }
 
 :root {
@@ -123,7 +131,6 @@
   --line: lch(88 1 272);
   --line-strong: lch(80 1.2 272);
   --pill-line: lch(0 0 0 / 0.1);
-  --watermark: lch(0 0 0 / 0.13);
   --scrim: lch(20 1 272 / 0.35);
 
   --shadow-low: lch(0 0 0 / 0.06) 0 0.5px 1px 1px;
@@ -173,7 +180,6 @@
   --line: lch(18.48 1.48 272);
   --line-strong: lch(27.12 1.48 272);
   --pill-line: lch(100 0 0 / 0.137);
-  --watermark: lch(100 0 0 / 0.1);
   --scrim: lch(0 0 0 / 0.5);
 
   --shadow-low: lch(0 0 0 / 0.3) 0 0.5px 1px 1px;

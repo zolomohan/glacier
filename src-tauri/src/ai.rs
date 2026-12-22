@@ -3,7 +3,7 @@
 //! Ported from Flow's `ai.rs`, so both apps connect the same way. Credentials
 //! come from one of three places, tried in this order:
 //!
-//! 1. **The Anthropic CLI's sign-in** (`ant auth login`). Glacier never sees a
+//! 1. **The Anthropic CLI's sign-in** (`ant auth login`). pgeon never sees a
 //!    long-lived secret: it asks `ant` for a short-lived access token each
 //!    time it calls Claude, and `ant` refreshes it as needed.
 //! 2. **An API key in the macOS Keychain**, pasted once in Settings.
@@ -46,7 +46,7 @@ pub enum Credential {
     ApiKey(String),
 }
 
-/// Where Glacier would get its credential from right now, and what else is
+/// Where pgeon would get its credential from right now, and what else is
 /// there — Settings shows all of it so nothing about the connection is a
 /// guess.
 #[derive(Debug, Clone, Serialize, Deserialize)]

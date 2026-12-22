@@ -6,6 +6,7 @@ import { Toasts } from './components/Toasts';
 import { Icon } from './components/Icon';
 import { Button } from './components/ui';
 import { Mark } from './components/Mark';
+import { Splash } from './components/Splash';
 import { ConnectIcloud } from './components/ConnectIcloud';
 import { AgentGrip, useAgentWidth } from './components/AgentGrip';
 import { SidebarControl } from './components/Shell';
@@ -65,6 +66,15 @@ const fromRow = (e: EmailRow): ReaderEmail => ({
 
 export default function App() {
   const [booted, setBooted] = useState(false);
+  return (
+    <>
+      <Main booted={booted} onBooted={() => setBooted(true)} />
+      <Splash ready={booted} />
+    </>
+  );
+}
+
+function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [ai, setAi] = useState<AiInfo | null>(null);
@@ -187,13 +197,14 @@ export default function App() {
   // Launch: one call opens the account, and only then do the screens ask
   // for anything, so the Keychain is read once.
   useEffect(() => {
-    if (!isDesktop) return setBooted(true);
+    if (!isDesktop) return onBooted();
     api
       .currentAccount()
       .then((a) => setAccount(a))
       .catch(() => {})
-      .finally(() => setBooted(true));
+      .finally(onBooted);
     void loadAi();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadAi]);
 
   useEffect(() => {
@@ -335,7 +346,7 @@ export default function App() {
     try {
       const row = await api.chatEmail(id);
       if (row) openPeek(fromRow(row));
-      else toastError("That email isn't in Glacier's copy of your mail any more.");
+      else toastError("That email isn't in pgeon's copy of your mail any more.");
     } catch (e) {
       toastError(errorText(e));
     }
@@ -591,7 +602,7 @@ function Welcome({ onConnect, connecting }: { onConnect: (provider: Provider) =>
       <div className="titlebar-drag" data-tauri-drag-region />
       <motion.div className="welcome-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={ease}>
         <Mark size={48} />
-        <h1>Glacier</h1>
+        <h1>Welcome to pgeon</h1>
         <p>
           Email with Claude at the centre. It reads every new message, shows you only what matters, keeps ads out of sight, and
           does the tidying when you ask.
@@ -604,7 +615,7 @@ function Welcome({ onConnect, connecting }: { onConnect: (provider: Provider) =>
             Connect iCloud
           </Button>
         </div>
-        <small>Your mail stays where it is. Glacier keeps a local index on this Mac.</small>
+        <small>Your mail stays where it is. pgeon keeps a local index on this Mac.</small>
       </motion.div>
       <Toasts />
     </div>

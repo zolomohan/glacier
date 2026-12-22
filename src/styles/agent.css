@@ -53,8 +53,8 @@
   left: 50%;
   top: -158px;
   transform: translateX(-50%);
-  color: var(--watermark);
-  stroke-width: 0.35;
+  color: var(--ink-strong);
+  opacity: 0.09;
   pointer-events: none;
   -webkit-mask-image: linear-gradient(#000, transparent 60%);
   mask-image: linear-gradient(#000, transparent 60%);

@@ -419,7 +419,7 @@ function SideCard({ onOpen }: { onOpen: () => void }) {
     <div className="side-card">
       <button className="side-card-open" onClick={onOpen}>
         <CardArt />
-        <strong>What's new in Glacier</strong>
+        <strong>What's new in pgeon</strong>
         <span>Folders that Claude keeps filled for you</span>
       </button>
       <button

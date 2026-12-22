@@ -1,6 +1,6 @@
 /**
  * Flow's components were written for an iPhone build too, where some of
- * them hand off to UIKit. Glacier is a Mac app only, so these are the
+ * them hand off to UIKit. pgeon is a Mac app only, so these are the
  * desktop answers: never on iOS, nothing native to hold or ask.
  */
 export const onIOS = false;

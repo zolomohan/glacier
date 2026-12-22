@@ -145,7 +145,7 @@ impl MailClient {
     /// Every message in Spam, asked of Gmail afresh.
     pub async fn spam_ids(&self) -> Result<Vec<String>> {
         let MailClient::Gmail(c) = self else {
-            bail!("Glacier can't empty iCloud's Junk folder. iCloud clears it by itself after 30 days.");
+            bail!("pgeon can't empty iCloud's Junk folder. iCloud clears it by itself after 30 days.");
         };
         let mut ids = Vec::new();
         let mut page_token = None;
@@ -163,7 +163,7 @@ impl MailClient {
     pub async fn batch_delete(&self, ids: &[String]) -> Result<()> {
         match self {
             MailClient::Gmail(c) => c.batch_delete(ids).await,
-            MailClient::Icloud(_) => bail!("Glacier never permanently deletes iCloud mail."),
+            MailClient::Icloud(_) => bail!("pgeon never permanently deletes iCloud mail."),
         }
     }
 

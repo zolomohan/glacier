@@ -11,6 +11,9 @@
   background: var(--bg);
 }
 .boot { height: 100%; background: var(--bg); }
+.splash { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: linear-gradient(var(--panel), var(--panel-end)); }
+.splash-logo { display: flex; flex-direction: column; align-items: center; gap: 28px; color: var(--ink-strong); pointer-events: none; }
+.splash-logo span { font: 400 30px/1 'Michroma', var(--font); letter-spacing: 0.08em; margin-right: -0.08em; }
 .titlebar-drag { position: absolute; inset: 0 0 auto 0; height: var(--titlebar-h); z-index: 5; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -217,7 +220,7 @@
 .side-card-open span { padding: 0 12px; }
 .card-art { width: 198px; height: 104px; stroke-width: 0.8; color: var(--ink-2); }
 .card-art .is-faint { color: var(--line-soft); stroke: var(--line-soft); }
-.card-art .is-bright { stroke: var(--ink); stroke-width: 1.6; }
+.card-art .is-bright { fill: var(--ink); stroke: none; }
 .side-card-close { position: absolute; top: 6px; right: 6px; background: var(--surface-3); opacity: 0; }
 .side-card:hover .side-card-close, .side-card-close:focus-visible { opacity: 1; }
 @media (max-height: 640px) { .side-card { display: none; } }

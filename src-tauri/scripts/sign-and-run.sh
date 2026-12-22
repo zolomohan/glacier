@@ -12,7 +12,7 @@
 #
 # So this needs an Apple Development certificate. A free one comes from Xcode >
 # Settings > Accounts > Manage Certificates. If the Mac has several, set
-# GLACIER_SIGNING_IDENTITY to the hash of one from
+# PGEON_SIGNING_IDENTITY to the hash of one from
 # `security find-identity -v -p codesigning`.
 
 set -e
@@ -20,7 +20,7 @@ set -e
 bin="$1"
 shift
 
-NAME="${GLACIER_SIGNING_IDENTITY:-Apple Development}"
+NAME="${PGEON_SIGNING_IDENTITY:-Apple Development}"
 
 # Test binaries go through the runner too, and signing those buys nothing.
 case "$(basename "$bin")" in

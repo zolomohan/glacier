@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
     );
 
     println!("Opening your browser for Google sign-in...");
-    println!("Expect a \"Google hasn't verified this app\" warning: Advanced -> Go to who-dis.\n");
+    println!("Expect a \"Google hasn't verified this app\" warning: Advanced -> Go to the app.\n");
 
     let account = client
         .connect_with_scope(scope, |url| {

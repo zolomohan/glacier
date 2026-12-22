@@ -116,7 +116,7 @@ fn free_port() -> u16 {
 
 impl Dovecot {
     fn start() -> Dovecot {
-        let dir = std::env::temp_dir().join(format!("glacier-dovecot-{:08x}", rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!("pgeon-dovecot-{:08x}", rand::random::<u32>()));
         std::fs::create_dir_all(dir.join("mail")).unwrap();
         let port = free_port();
         let d = dir.display();
@@ -400,7 +400,16 @@ async fn mail_goes_where_its_labels_say() {
     // Junk has its own shelf, apart from iCloud's spam folder.
     let junk = mail.ensure_label("Junk/Newsletters").await.unwrap();
     mail.batch_modify(&[id("One"), id("Three")], &[&junk], &["INBOX"]).await.unwrap();
-    assert_eq!(phone.subjects("Glacier Junk/Newsletters").await, ["One", "Three"]);
+    assert_eq!(phone.subjects("pgeon Junk/Newsletters").await, ["One", "Three"]);
+
+    // From when the app was Glacier: the shelf is renamed where it is, and the
+    // sections keep their labels and their mail.
+    phone.0.command("RENAME \"pgeon Junk\" \"Glacier Junk\"").await.unwrap();
+    store::renamed(app.db.lock().unwrap().conn(), app.account, "pgeon Junk", "Glacier Junk", "/").unwrap();
+    app.sync().await;
+    assert_eq!(phone.subjects("pgeon Junk/Newsletters").await, ["One", "Three"]);
+    assert_eq!(mail.ensure_label("Junk/Newsletters").await.unwrap(), junk);
+    assert!(app.labels("One").contains(&junk) && app.labels("Three").contains(&junk));
     let names: Vec<String> = mail.labels().await.unwrap().into_iter().map(|l| l.name).collect();
     assert!(names.contains(&"Junk/Newsletters".to_string()) && !names.contains(&"Junk".to_string()), "{names:?}");
 

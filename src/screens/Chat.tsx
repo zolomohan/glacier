@@ -102,7 +102,7 @@ export function Chat({
             <div className="agent-greeting">
               <Mark size={336} className="agent-mark" />
               <motion.h3 initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
-                Introducing Glacier Agent
+                Introducing pgeon Agent
               </motion.h3>
             </div>
             {ai && (
