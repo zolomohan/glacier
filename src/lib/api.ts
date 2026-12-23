@@ -37,6 +37,8 @@ export type Provider = 'gmail' | 'icloud';
 export const PROVIDER_NAME: Record<Provider, string> = { gmail: 'Gmail', icloud: 'iCloud' };
 
 export interface AccountInfo {
+  /** What an email's id starts with when it's in this account. */
+  id: number;
   email: string;
   display_name: string | null;
   picture_url: string | null;
@@ -64,7 +66,10 @@ export interface Counts {
 }
 
 export interface MessageSummary {
+  /** `account:id`, so a change to it is made in the account it's in. */
   gmail_message_id: string;
+  /** The address of the account it's in, when there are several. */
+  account: string | null;
   gmail_thread_id: string;
   sender_name: string | null;
   sender_email: string;
@@ -98,6 +103,8 @@ export interface MessageBody {
 
 export interface Folder {
   id: number;
+  /** The same folder in every account shown, `id` first. */
+  ids: number[];
   name: string;
   gmail_label_id: string;
   message_count: number;
@@ -108,6 +115,8 @@ export interface Folder {
 /** A folder Claude keeps filled, and what belongs in it. */
 export interface SmartRule {
   id: number;
+  /** The address of the account it files mail in. */
+  account: string;
   folderId: number;
   name: string;
   gmailLabelId: string;
@@ -156,8 +165,7 @@ export interface Correction {
 
 /** One email as Claude and the chat's cards see it. */
 export interface EmailRow {
-  /** Its id, or `account:id` when it's in another account than the one on
-   *  screen. Either opens and changes it. */
+  /** Its id, or `account:id` when it's in another account than the chat's. */
   id: string;
   /** The address of the account it's in, when there are several. */
   account?: string;
@@ -206,6 +214,8 @@ export interface ChatSummary {
 
 export interface SavedChat {
   id: string;
+  /** The account it belongs to. */
+  account: string;
   title: string;
   messages: unknown[];
   pending: PendingChange[];
@@ -224,7 +234,7 @@ export const api = {
   currentAccount: () => invoke<AccountInfo | null>('current_account'),
   syncNow: (email: string) => invoke<SyncReport>('sync_now', { email }),
 
-  listMessages: (view: View, opts: { query?: string; limit?: number; offset?: number; sort?: Sort } = {}) =>
+  listMessages: (view: View, opts: { query?: string; limit?: number; offset?: number; sort?: Sort; all?: boolean } = {}) =>
     invoke<MessageSummary[]>('list_messages', {
       view,
       sort: opts.sort ?? null,
@@ -232,12 +242,14 @@ export const api = {
       unreadOnly: false,
       limit: opts.limit ?? 200,
       offset: opts.offset ?? 0,
+      all: opts.all ?? false,
     }),
-  counts: () => invoke<Counts>('counts'),
+  // `all` is every account together, and otherwise only the one on screen.
+  counts: (all: boolean) => invoke<Counts>('counts', { all }),
   getMessageBody: (messageId: string) => invoke<MessageBody>('get_message_body', { messageId }),
   /** Saves an attachment to Downloads and opens it; resolves to where. */
   openAttachment: (messageId: string, part: string) => invoke<string>('open_attachment', { messageId, part }),
-  listFolders: () => invoke<Folder[]>('list_folders'),
+  listFolders: (all: boolean) => invoke<Folder[]>('list_folders', { all }),
   deleteFolder: (folderId: number) => invoke<void>('delete_folder', { folderId }),
 
   archiveMessage: (messageId: string) => invoke<void>('archive_message', { messageId }),
@@ -262,18 +274,18 @@ export const api = {
   setCategory: (messageId: string, category: Category) =>
     invoke<Correction>('set_category', { messageId, category }),
 
-  chatAsk: (account: string, run: string, messages: unknown[], decisions?: Record<string, boolean>) =>
-    invoke<ChatReply>('chat_ask', { account, run, messages, decisions: decisions ?? {} }),
-  /** An email by id, as the chat lists it; null if it isn't in the local copy. */
+  chatAsk: (account: string, run: string, messages: unknown[], together: boolean, decisions?: Record<string, boolean>) =>
+    invoke<ChatReply>('chat_ask', { account, run, messages, together, decisions: decisions ?? {} }),
+  /** An email by its full id, as the chat lists it; null if it isn't in the local copy. */
   chatEmail: (id: string) => invoke<EmailRow | null>('chat_email', { id }),
   chatStop: (run: string) => invoke<void>('chat_stop', { run }),
-  chatList: () => invoke<ChatSummary[]>('chat_list'),
+  chatList: (all: boolean) => invoke<ChatSummary[]>('chat_list', { all }),
   chatLoad: (id: string) => invoke<SavedChat | null>('chat_load', { id }),
   chatSave: (account: string, id: string, title: string, messages: unknown[], pending: PendingChange[]) =>
     invoke<void>('chat_save', { account, id, title, messages, pending }),
   chatDelete: (id: string) => invoke<void>('chat_delete', { id }),
   chatRename: (id: string, title: string) => invoke<void>('chat_rename', { id, title }),
-  listSmartRules: () => invoke<SmartRule[]>('list_smart_rules'),
+  listSmartRules: (all: boolean) => invoke<SmartRule[]>('list_smart_rules', { all }),
   deleteSmartRule: (folderId: number) => invoke<void>('delete_smart_rule', { folderId }),
 };
 

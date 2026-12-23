@@ -25,6 +25,7 @@ const VIEWS = Object.keys(TITLES) as MailView[];
 
 export const toReader = (m: MessageSummary): ReaderEmail => ({
   id: m.gmail_message_id,
+  account: m.account ?? undefined,
   fromName: m.sender_name,
   from: m.sender_email,
   subject: m.subject,
@@ -57,12 +58,13 @@ const savedSort = (key: string): Sort => {
  */
 export function Mailbox({
   view: given,
+  all,
   searching = false,
   counts,
   onNavigate,
   folder,
   folders,
-  rule,
+  rules,
   refreshKey,
   onAsk,
   onDiscard,
@@ -72,13 +74,16 @@ export function Mailbox({
   peek,
 }: {
   view: View;
+  /** Every account together, and not only the one on screen. */
+  all: boolean;
   searching?: boolean;
   counts: Counts | null;
   onNavigate: (route: Route) => void;
   folder?: Folder;
   /** Every folder, to open the ones above this one from its title. */
   folders: Folder[];
-  rule?: SmartRule;
+  /** What Claude files into it: one for each account that has a rule. */
+  rules: SmartRule[];
   /** Bumped when mail changed elsewhere (a sync, the chat). */
   refreshKey: number;
   onAsk: (emails: ReaderEmail[]) => void;
@@ -124,7 +129,7 @@ export function Mailbox({
 
   const load = useCallback(async () => {
     try {
-      const now = await api.listMessages(view, { query: query.trim() || undefined, sort });
+      const now = await api.listMessages(view, { query: query.trim() || undefined, sort, all });
       setMessages(now);
       setError(null);
       return now;
@@ -133,7 +138,7 @@ export function Mailbox({
       return null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, query, sort]);
+  }, [key, query, sort, all]);
 
   useEffect(() => {
     setMessages(null);
@@ -167,12 +172,12 @@ export function Mailbox({
   const stopFiling = async () => {
     if (!folder) return;
     try {
-      await api.deleteSmartRule(folder.id);
+      for (const r of rules) await api.deleteSmartRule(r.folderId);
       toast(`Claude won't file new mail into ${title} any more`);
-      onCountsChanged();
     } catch (e) {
       toastError(errorText(e));
     }
+    onCountsChanged();
   };
 
   const gone = () => {
@@ -440,7 +445,7 @@ export function Mailbox({
               ) : (
                 <h2>{title}</h2>
               )}
-              {rule && <RuleButton key={rule.id} rule={rule} onStop={() => void stopFiling()} />}
+              {rules.length > 0 && <RuleButton key={rules[0].id} rules={rules} onStop={() => void stopFiling()} />}
             </>
           )}
         </PanelHeader>

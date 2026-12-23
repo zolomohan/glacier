@@ -23,8 +23,10 @@ export function Sidebar({
   onNavigate,
   onNewChat,
   account,
+  all,
   accounts,
   onSwitch,
+  onAll,
   onAdd,
   counts,
   folders,
@@ -41,9 +43,12 @@ export function Sidebar({
   onNavigate: (route: Route) => void;
   onNewChat: () => void;
   account: AccountInfo;
+  /** Every account is on screen together, and not only that one. */
+  all: boolean;
   /** Every connected account, the one on screen included. */
   accounts: AccountInfo[];
   onSwitch: (account: AccountInfo) => void;
+  onAll: () => void;
   onAdd: () => void;
   counts: Counts | null;
   folders: Folder[];
@@ -72,7 +77,7 @@ export function Sidebar({
   // Folders Claude keeps filled by a rule of the user's, apart from the
   // folders and subfolders it files mail into as it goes.
   // A smart folder takes its subfolders with it into its section.
-  const smartNames = own.filter((f) => smart.has(f.id)).map((f) => f.name);
+  const smartNames = own.filter((f) => f.ids.some((id) => smart.has(id))).map((f) => f.name);
   const underSmart = (f: Folder) => smartNames.some((n) => f.name === n || f.name.startsWith(`${n}/`));
   const smartOwn = own.filter(underSmart);
   const plain = own.filter((f) => !underSmart(f));
@@ -85,8 +90,10 @@ export function Sidebar({
       <header className="side-head" data-tauri-drag-region>
         <AccountMenu
           account={account}
+          all={all}
           accounts={accounts}
           onSwitch={onSwitch}
+          onAll={onAll}
           onAdd={onAdd}
           syncing={syncing}
           onSync={onSync}
@@ -339,8 +346,10 @@ function NavGroup({ label, storageKey, children }: { label: string; storageKey: 
 
 function AccountMenu({
   account,
+  all,
   accounts,
   onSwitch,
+  onAll,
   onAdd,
   syncing,
   onSync,
@@ -349,8 +358,10 @@ function AccountMenu({
   onOpenSettings,
 }: {
   account: AccountInfo;
+  all: boolean;
   accounts: AccountInfo[];
   onSwitch: (account: AccountInfo) => void;
+  onAll: () => void;
   onAdd: () => void;
   syncing: boolean;
   onSync: () => void;
@@ -360,16 +371,27 @@ function AccountMenu({
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const name = account.display_name || account.email;
-  const others = accounts.some((a) => a.email !== account.email && (a.unread > 0 || a.needs_sign_in));
+  const name = all ? 'All accounts' : account.display_name || account.email;
+  const others = accounts.some((a) => (all || a.email !== account.email) && (a.needs_sign_in || (!all && a.unread > 0)));
+  const tally = (n: number) => (n > 999 ? '999+' : n > 0 ? String(n) : undefined);
   const switcher: MenuEntry[] = accounts.map((a) => ({
     id: a.email,
     label: a.email,
     art: <Avatar account={a} size={20} />,
-    detail: a.needs_sign_in ? 'Sign in' : a.unread > 0 ? (a.unread > 999 ? '999+' : String(a.unread)) : undefined,
-    checked: a.email === account.email,
+    detail: a.needs_sign_in ? 'Sign in' : tally(a.unread),
+    checked: !all && a.email === account.email,
     run: () => onSwitch(a),
   }));
+  if (accounts.length > 1) {
+    switcher.unshift({
+      id: 'all',
+      label: 'All accounts',
+      art: <span className="menu-art"><Icon name="inbox" size={16} /></span>,
+      detail: tally(accounts.reduce((n, a) => n + a.unread, 0)),
+      checked: all,
+      run: onAll,
+    });
+  }
   return (
     <>
       <button
@@ -377,11 +399,19 @@ function AccountMenu({
         className={`account ${open ? 'is-open' : ''}`}
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        title={account.email}
-        aria-label={`${name}, account menu${others ? ', unread mail in another account' : ''}`}
+        title={all ? accounts.map((a) => a.email).join('\n') : account.email}
+        aria-label={`${name}, account menu${others ? (all ? ', an account needs signing in to' : ', unread mail in another account') : ''}`}
       >
         <span className="account-mark" aria-hidden>
-          <Avatar account={account} size={20} />
+          {all ? (
+            <span className="account-stack">
+              {accounts.slice(0, 3).map((a) => (
+                <Avatar key={a.email} account={a} size={20} />
+              ))}
+            </span>
+          ) : (
+            <Avatar account={account} size={20} />
+          )}
           {others && <i className="account-dot" />}
         </span>
         <span className="account-name">{name}</span>

@@ -59,6 +59,7 @@ const mail = (
   const id = `sample-${nextId++}`;
   return {
     gmail_message_id: id,
+    account: null,
     gmail_thread_id: id,
     sender_name: name,
     sender_email: address,
@@ -105,10 +106,13 @@ const MAIL: Mail[] = [
   mail('Nadia Okafor', 'nadia@okafor.example', 'Photos from the lake', 'All two hundred of them. The one of you and the canoe is number 48.', 40 * MINUTE, 'important', 'Family photos, sent to you', { owner: CLOUD, is_unread: true }),
   mail('Elm Street School', 'office@elmstreet.example', 'Form for the museum trip', 'Please return the signed form by Friday so we can book the bus.', 4 * HOUR, 'important', 'Needs a signed form by Friday', { owner: CLOUD, is_unread: true }),
   mail('Jonas Weber', 'jonas@weber.example', 'Keys', 'Left them with the neighbour at number 12.', DAY, 'important', 'Tells you where your keys are', { owner: CLOUD }),
+  mail('Fable & Co', 'till@fableco.example', 'Your receipt from Fable & Co', 'Two paperbacks and a card, £21.40.', 3 * DAY, 'everyday', 'A receipt', { owner: CLOUD, folder: 21 }),
   mail('Peak Cycles', 'service@peakcycles.example', 'Your bike is ready', 'New brake pads fitted. We are open until six.', 2 * DAY, 'important', 'Ready to collect', { owner: CLOUD, folder: BIKE }),
 ];
 
+const ACCOUNT_IDS: Record<string, number> = { [SAMPLE]: 1, [CLOUD]: 2 };
 const person = (email: string, provider: AccountInfo['provider'], display_name: string | null): AccountInfo => ({
+  id: ACCOUNT_IDS[email] ?? 3,
   email,
   display_name,
   picture_url: null,
@@ -138,8 +142,8 @@ const open = (a: AccountInfo) => {
   active = a.email;
   return shown(a);
 };
-/** The mail in the account that's open. */
-const mine = () => MAIL.filter((m) => m.owner === active);
+/** The mail on screen: the account that's open, or every one. */
+const mine = (all = false) => MAIL.filter((m) => (all ? accounts.some((a) => a.email === m.owner) : m.owner === active));
 
 const ai: AiInfo = {
   source: 'keychain',
@@ -154,6 +158,7 @@ const ai: AiInfo = {
 };
 let folders = [
   { id: BIKE, name: 'Bike', owner: CLOUD },
+  { id: 21, name: 'Receipts', owner: CLOUD },
   { id: FLIGHTS, name: 'Flights', owner: SAMPLE },
   { id: 908, name: 'Flights/IndiGo', owner: SAMPLE },
   { id: 909, name: 'Flights/Air India', owner: SAMPLE },
@@ -178,14 +183,16 @@ let folders = [
   { id: 907, name: 'Junk/Newsletters', owner: SAMPLE },
 ];
 let rules: SmartRule[] = [
-  { id: 1, folderId: FLIGHTS, name: 'Flights', gmailLabelId: 'f1', description: 'A flight booking, boarding pass or schedule change', isJunk: false },
-  { id: 3, folderId: 911, name: 'Invoices/Apple', gmailLabelId: 'f911', description: 'Invoices from Apple', isJunk: false },
-  { id: 4, folderId: 912, name: 'Invoices/Uber', gmailLabelId: 'f912', description: 'Invoices from Uber', isJunk: false },
-  { id: 2, folderId: COLD_SALES, name: 'Junk/Cold sales', gmailLabelId: 'f3', description: 'A sales pitch from someone you’ve never written to', isJunk: true },
+  { id: 1, account: SAMPLE, folderId: FLIGHTS, name: 'Flights', gmailLabelId: 'f1', description: 'A flight booking, boarding pass or schedule change', isJunk: false },
+  { id: 3, account: SAMPLE, folderId: 911, name: 'Invoices/Apple', gmailLabelId: 'f911', description: 'Invoices from Apple', isJunk: false },
+  { id: 4, account: SAMPLE, folderId: 912, name: 'Invoices/Uber', gmailLabelId: 'f912', description: 'Invoices from Uber', isJunk: false },
+  { id: 2, account: SAMPLE, folderId: COLD_SALES, name: 'Junk/Cold sales', gmailLabelId: 'f3', description: 'A sales pitch from someone you’ve never written to', isJunk: true },
 ];
-const chats = new Map<string, SavedChat & { updatedAt: number; owner: string }>();
+const chats = new Map<string, SavedChat & { updatedAt: number }>();
 
-const find = (id: unknown) => MAIL.find((m) => m.gmail_message_id === id);
+/** An email by its id, with or without its account's in front. */
+const find = (id: unknown) => MAIL.find((m) => m.gmail_message_id === String(id).replace(/^\d+:/, ''));
+const fullId = (m: Mail) => `${accounts.find((a) => a.email === m.owner)?.id}:${m.gmail_message_id}`;
 const row = (m: Mail): EmailRow => ({
   id: m.gmail_message_id,
   account: accounts.length > 1 ? m.owner : undefined,
@@ -201,7 +208,10 @@ const row = (m: Mail): EmailRow => ({
 });
 
 function inView(m: Mail, view: View): boolean {
-  if (typeof view !== 'string') return m.folder === view.folder && m.place !== 'trash';
+  if (typeof view !== 'string') {
+    const name = folders.find((f) => f.id === view.folder)?.name;
+    return m.folder !== null && folders.find((f) => f.id === m.folder)?.name === name && m.place !== 'trash';
+  }
   switch (view) {
     case 'important': return m.priority === 'important' && m.place !== 'trash';
     case 'mail': return m.place === 'inbox' && m.ai_category !== 'promotion' && m.folder == null;
@@ -327,7 +337,7 @@ let logoKey: string | null = null;
 
 type Args = Record<string, any>;
 const patch = (id: unknown, p: Partial<Mail>) => void Object.assign(find(id) ?? {}, p);
-const unread = (view: View) => mine().filter((m) => m.is_unread && inView(m, view)).length;
+const unread = (view: View, all: boolean) => mine(all).filter((m) => m.is_unread && inView(m, view)).length;
 
 const COMMANDS: Record<string, (a: Args) => unknown> = {
   'plugin:event|listen': ({ event, handler }) => {
@@ -363,19 +373,19 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
     return { messages_seen: 0, triaged: 0, promotions: 0, filed: 0, triage_error: null };
   },
 
-  counts: (): Counts => ({
-    inbox: mine().filter((m) => m.place === 'inbox').length,
-    inbox_unread: unread('mail'),
+  counts: ({ all }): Counts => ({
+    inbox: mine(all).filter((m) => m.place === 'inbox').length,
+    inbox_unread: unread('mail', all),
     spam: 0,
-    trash: mine().filter((m) => m.place === 'trash').length,
+    trash: mine(all).filter((m) => m.place === 'trash').length,
     drafts: 0,
-    starred: mine().filter((m) => m.is_starred).length,
-    important_unread: unread('important'),
-    mail_unread: unread('mail'),
+    starred: mine(all).filter((m) => m.is_starred).length,
+    important_unread: unread('important', all),
+    mail_unread: unread('mail', all),
     other_unread: 0,
     promotions_unread: 0,
   }),
-  list_messages: ({ view, query, limit, offset, sort }) => {
+  list_messages: ({ view, query, limit, offset, sort, all }) => {
     const q = (query ?? '').toLowerCase();
     const rank = (m: Mail) => ['important', 'high', null, 'low'].indexOf(m.priority === 'normal' ? null : m.priority);
     const by: Record<string, (a: Mail, b: Mail) => number> = {
@@ -385,20 +395,25 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
       unread: (a, b) => Number(b.is_unread) - Number(a.is_unread) || b.received_at - a.received_at,
       sender: (a, b) => (a.sender_name ?? a.sender_email).localeCompare(b.sender_name ?? b.sender_email) || b.received_at - a.received_at,
     };
-    return mine().filter((m) => inView(m, view) && `${m.sender_name} ${m.sender_email} ${m.subject} ${m.ai_subject ?? ''} ${m.snippet}`.toLowerCase().includes(q))
+    return mine(all).filter((m) => inView(m, view) && `${m.sender_name} ${m.sender_email} ${m.subject} ${m.ai_subject ?? ''} ${m.snippet}`.toLowerCase().includes(q))
       .sort(by[sort ?? 'newest'] ?? by.newest)
       .slice(offset, offset + limit)
-      .map((m) => ({ ...m }));
+      .map((m) => ({ ...m, gmail_message_id: fullId(m), account: accounts.length > 1 ? m.owner : null }));
   },
   get_message_body: async ({ messageId }): Promise<MessageBody> => {
     await wait(250);
     return { html: null, text: find(messageId)?.body ?? '', attachments: [] };
   },
-  list_folders: (): Folder[] =>
-    folders.filter((f) => f.owner === active).map((f) => {
-      const inside = mine().filter((m) => m.folder === f.id);
-      return { ...f, gmail_label_id: `f${f.id}`, message_count: inside.length, unread_count: inside.filter((m) => m.is_unread).length, sender_count: 1 };
-    }),
+  list_folders: ({ all }): Folder[] => {
+    const names = new Map<string, number[]>();
+    for (const f of folders) {
+      if (all ? accounts.some((a) => a.email === f.owner) : f.owner === active) names.set(f.name, [...(names.get(f.name) ?? []), f.id]);
+    }
+    return [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, ids]) => {
+      const inside = MAIL.filter((m) => m.folder !== null && ids.includes(m.folder) && m.place !== 'trash');
+      return { id: ids[0], ids, name, gmail_label_id: `f${ids[0]}`, message_count: inside.length, unread_count: inside.filter((m) => m.is_unread).length, sender_count: 1 };
+    });
+  },
   delete_folder: ({ folderId }) => void (folders = folders.filter((f) => f.id !== folderId)),
   archive_message: ({ messageId }) => patch(messageId, { place: 'archive' }),
   trash_message: ({ messageId }) => patch(messageId, { place: 'trash' }),
@@ -430,18 +445,18 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   logo_key: () => logoKey,
   set_logo_key: ({ key }) => void (logoKey = key),
   triage_recent: () => ({ triaged: 0, promotions: 0 }),
-  list_smart_rules: () => (active === SAMPLE ? rules : []),
+  list_smart_rules: ({ all }) => rules.filter((r) => all || r.account === active),
   delete_smart_rule: ({ folderId }) => void (rules = rules.filter((r) => r.folderId !== folderId)),
 
   chat_ask: ({ run, messages, decisions }) => answer(run, messages, decisions),
   chat_email: ({ id }) => {
     const m = find(id);
-    return m ? row(m) : null;
+    return m ? { ...row(m), id: fullId(m) } : null;
   },
   chat_stop: ({ run }) => void stopped.add(run),
-  chat_list: () => [...chats.values()].filter((c) => c.owner === active).sort((a, b) => b.updatedAt - a.updatedAt).map(({ id, title, updatedAt }) => ({ id, title, updatedAt })),
-  chat_load: ({ id }) => (chats.get(id)?.owner === active ? chats.get(id) : null),
-  chat_save: ({ account, id, title, messages, pending }) => void chats.set(id, { id, title, messages, pending, updatedAt: Date.now(), owner: account }),
+  chat_list: ({ all }) => [...chats.values()].filter((c) => all || c.account === active).sort((a, b) => b.updatedAt - a.updatedAt).map(({ id, title, updatedAt }) => ({ id, title, updatedAt })),
+  chat_load: ({ id }) => chats.get(id) ?? null,
+  chat_save: ({ account, id, title, messages, pending }) => void chats.set(id, { id, account, title, messages, pending, updatedAt: Date.now() }),
   chat_delete: ({ id }) => void chats.delete(id),
   chat_rename: ({ id, title }) => {
     const c = chats.get(id);

@@ -16,7 +16,7 @@ import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
 import { api, errorText, isDesktop, PRIORITY_LABEL, PROVIDER_NAME, type Priority, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
-import { addToSelection, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
+import { addToSelection, ALL, ask, bringEmails, forgetAccountChats, fullId, newChat, openChats, pickEmails, prefill, setAccountIds } from './lib/chat';
 import { setEmailDrop } from './lib/dragEmail';
 import { useMediaQuery } from './lib/media';
 import { ease } from './lib/motion';
@@ -52,7 +52,7 @@ const DISCARD =
   'Discard emails like this. Find the similar ones in my mail, put them all in a Junk section that fits, and keep any new ones out of my inbox from now on.';
 
 const fromRow = (e: EmailRow): ReaderEmail => ({
-  id: e.id,
+  id: fullId(e.id),
   account: e.account,
   fromName: e.from_name,
   from: e.from,
@@ -106,6 +106,9 @@ function Main({
 }) {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
+  /** Every account together, which is how the app opens, or only `account`. */
+  const [together, setTogether] = useState(true);
+  const all = together && accounts.length > 1;
   const [ai, setAi] = useState<AiInfo | null>(null);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
@@ -186,15 +189,17 @@ function Main({
     }
   }, []);
 
-  /** The account on screen, for answers that arrive after a switch. */
+  /** What's on screen, all accounts or one, for answers that arrive after a switch. */
+  const scope = all ? ALL : (account?.email ?? null);
   const onScreen = useRef<string | null>(null);
-  onScreen.current = account?.email ?? null;
+  onScreen.current = scope;
+  setAccountIds(Object.fromEntries(accounts.map((a) => [a.email, a.id])));
 
   const loadAccounts = useCallback(async () => {
     try {
-      const all = await api.listAccounts();
-      setAccounts(all);
-      setAccount((was) => all.find((a) => a.email === was?.email) ?? was);
+      const now = await api.listAccounts();
+      setAccounts(now);
+      setAccount((was) => now.find((a) => a.email === was?.email) ?? was);
     } catch {
       /* the switcher keeps what it had */
     }
@@ -205,7 +210,8 @@ function Main({
     void loadAccounts();
     const of = onScreen.current;
     try {
-      const [c, f, r] = await Promise.all([api.counts(), api.listFolders(), api.listSmartRules()]);
+      const every = of === ALL;
+      const [c, f, r] = await Promise.all([api.counts(every), api.listFolders(every), api.listSmartRules(every)]);
       if (of !== onScreen.current) return;
       setCounts(c);
       setFolders(f);
@@ -226,7 +232,12 @@ function Main({
     if (!isDesktop) return onBooted();
     api
       .currentAccount()
-      .then((a) => setAccount(a))
+      .then(async (a) => {
+        // Both before the first screen, so it doesn't open on one account
+        // and then turn into all of them.
+        if (a) setAccounts(await api.listAccounts().catch(() => [a]));
+        setAccount(a);
+      })
       .catch(() => {})
       .finally(onBooted);
     void loadAi();
@@ -236,10 +247,10 @@ function Main({
   useEffect(() => {
     if (!account) return;
     void loadSide();
-    void openAccountChats(account.email);
+    void openChats(scope ?? account.email, account.email);
     if (!account.initial_sync_done) void sync(account);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account?.email]);
+  }, [scope, account?.email]);
 
   // The chat changed something in the mailbox.
   useEffect(() => {
@@ -262,7 +273,7 @@ function Main({
     setSyncingAll([...running.current]);
     try {
       const report = await api.syncNow(email);
-      if (email === onScreen.current) mailChanged();
+      if (onScreen.current === ALL || email === onScreen.current) mailChanged();
       else void loadAccounts();
       const where = accounts.length > 1 ? ` in ${email}` : '';
       if (report.triage_error && !quiet) toastError(`Claude couldn't sort new mail${where}: ${report.triage_error}`);
@@ -288,8 +299,8 @@ function Main({
   const syncAll = async (quiet = false) => {
     if (!account) return;
     await sync(account, quiet);
-    const all = await api.listAccounts().catch(() => accounts);
-    for (const a of all) if (a.email !== account.email) await sync(a, true);
+    const every = await api.listAccounts().catch(() => accounts);
+    for (const a of every) if (a.email !== account.email) await sync(a, quiet || !all);
   };
   const syncFn = useRef(syncAll);
   syncFn.current = syncAll;
@@ -370,7 +381,7 @@ function Main({
 
   const peekId = async (id: string) => {
     try {
-      const row = await api.chatEmail(id);
+      const row = await api.chatEmail(fullId(id));
       if (row) openPeek(fromRow(row));
       else toastError("That email isn't in pgeon's copy of your mail any more.");
     } catch (e) {
@@ -401,30 +412,34 @@ function Main({
     void ask(emails.length > 1 ? DISCARD.replace('like this', 'like these') : DISCARD);
   };
 
-  /** Puts another account on screen: its mail, its folders, its chats. */
-  const show = (to: AccountInfo) => {
-    if (to.email !== account?.email) {
+  /** Puts an account on screen, or all of them: the mail, folders and chats. */
+  const show = (to: AccountInfo, every: boolean) => {
+    if (every !== all || (!every && to.email !== account?.email)) {
       setCounts(null);
       setFolders([]);
       setRules([]);
       go('mail');
     }
+    setTogether(every);
     setAccount(to);
   };
 
   const switchTo = async (to: AccountInfo) => {
-    if (to.email === account?.email) return;
+    if (!all && to.email === account?.email) return;
     try {
-      show(await api.switchAccount(to.email));
+      show(await api.switchAccount(to.email), false);
     } catch (e) {
       toastError(errorText(e));
     }
   };
 
-  /** A new account, or one just signed in to again. */
+  /** A new account, or one just signed in to again. A new one joins the rest,
+   *  so its mail shows among theirs. */
   connected.current = (a: AccountInfo) => {
     setSettings(null);
-    show(a);
+    const isNew = !accounts.some((x) => x.email === a.email);
+    if (isNew) setAccounts([...accounts, a]);
+    show(a, isNew ? accounts.length > 0 : all);
     void loadAccounts();
     void sync(a);
   };
@@ -434,10 +449,16 @@ function Main({
       await api.disconnectAccount(gone.email);
       forgetAccountChats(gone.email);
       const left = await api.currentAccount();
-      if (left) show(left);
+      const rest = await api.listAccounts();
+      setAccounts(rest);
+      if (left) show(left, together && rest.length > 1);
       else setAccount(null);
       if (!left) setSettings(null);
-      setAccounts(await api.listAccounts());
+      // The folder that was open may have been only that account's.
+      if (all && left) {
+        go('mail');
+        mailChanged();
+      }
     } catch (e) {
       toastError(errorText(e));
     }
@@ -457,8 +478,11 @@ function Main({
 
   if (!booted || !account) return <div className="boot" />;
 
-  const syncing = syncingAll.includes(account.email);
-  const progress = progressAll[account.email];
+  const syncing = all ? syncingAll.length > 0 : syncingAll.includes(account.email);
+  const progress = all
+    ? Object.values(progressAll).find((p) => p.stage !== 'done')
+    : progressAll[account.email];
+  const signedOut = all ? accounts.filter((a) => a.needs_sign_in) : account.needs_sign_in ? [account] : [];
 
   const folderId = folderOf(route);
   const folder = folderId !== null ? folders.find((f) => f.id === folderId) : undefined;
@@ -471,6 +495,8 @@ function Main({
       account={account}
       accounts={accounts}
       onSwitch={(a) => void switchTo(a)}
+      all={all}
+      onAll={() => !all && show(account, true)}
       onAdd={() => onAdd({})}
       counts={counts}
       folders={folders}
@@ -506,29 +532,30 @@ function Main({
         <main className="main">
           <div className="stage">
             <div className={`panel mail-panel ${agentShown ? '' : 'has-agent-button'}`}>
-              {account.needs_sign_in && (
-                <div className="sign-in-bar" role="status">
+              {signedOut.map((a) => (
+                <div className="sign-in-bar" role="status" key={a.email}>
                   <Icon name="alert-circle" size={14} strokeWidth={2.2} />
-                  <p>Sign in to {PROVIDER_NAME[account.provider]} again to get new mail</p>
-                  <Button tone="primary" size="sm" onClick={() => onAdd({ again: account })}>
+                  <p>Sign in to {all ? a.email : PROVIDER_NAME[a.provider]} again to get new mail</p>
+                  <Button tone="primary" size="sm" onClick={() => onAdd({ again: a })}>
                     Sign in
                   </Button>
                 </div>
-              )}
+              ))}
               {!agentShown && (
                 <button className="round is-md agent-button" onClick={showAgent} aria-label="Show agent" data-tip="Show agent" data-tip-key="]">
                   <Icon name="mouse-pointer-2" size={14} strokeWidth={2.2} />
                 </button>
               )}
               <Mailbox
-                key={`${account.email} ${route === 'search' ? 'search' : 'mail'}`}
+                key={`${scope} ${route === 'search' ? 'search' : 'mail'}`}
                 view={folderId !== null ? { folder: folderId } : route === 'search' ? 'mail' : (route as MailView)}
+                all={all}
                 searching={route === 'search'}
                 counts={counts}
                 onNavigate={go}
                 folder={folder}
                 folders={folders}
-                rule={folderId !== null ? rules.find((r) => r.folderId === folderId) : undefined}
+                rules={rules.filter((r) => folder?.ids.includes(r.folderId))}
                 refreshKey={refreshKey}
                 onAsk={askAbout}
                 onDiscard={discard}

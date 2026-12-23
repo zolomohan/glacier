@@ -58,13 +58,15 @@ pub struct Scope {
     home: i64,
     /// Home first.
     accounts: Vec<AccountRow>,
+    /// The user is looking at every account as one mailbox.
+    together: bool,
 }
 
 impl Scope {
     pub fn all(db: &Db, home: i64) -> Result<Scope> {
         let mut accounts = db.list_accounts().map_err(|e| e.to_string())?;
         accounts.sort_by_key(|a| a.id != home);
-        Ok(Scope { home, accounts })
+        Ok(Scope { home, accounts, together: false })
     }
 
     /// One account by itself, for a screen that shows only its mail.
@@ -1410,11 +1412,17 @@ fn whose(scope: &Scope) -> String {
         .accounts
         .iter()
         .map(|a| {
-            let on_screen = if a.id == home.id { ", on screen now" } else { "" };
+            let on_screen = if a.id == home.id && !scope.together { ", on screen now" } else { "" };
             let importing = if a.initial_sync_done { "" } else { ", still being brought in, so some of its mail may be missing" };
             format!("- {} ({}{on_screen}{importing})", a.email, a.provider.name())
         })
         .collect();
+    let picked = if scope.together {
+        "The user sees all of these accounts together, as one mailbox. A folder they pick is the folder of that name in every account that has one, so look in it without passing account.
+- A folder, rule or block they ask for is meant for the whole mailbox: make the change in every account, with one call for each, unless they name an account. Do the same when renaming or merging folders, in each account that has them.".to_string()
+    } else {
+        format!("Folders the user picked are in {}, so pass that account when you look in them.", home.email)
+    };
     format!(
         "You work in all of the user's email accounts through the tools here; this chat is the main way they use their email. Their accounts:
 {}
@@ -1423,10 +1431,10 @@ Working across accounts:
 - Lookups cover every account unless you pass account. Do that unless the user names one: \"my inbox\" or \"my flights\" means all of their accounts, not only the one on screen.
 - Each email says which account it's in. When an answer draws on more than one account, say which account each thing came from.
 - Changes to emails happen in the account each email is in, and a reply is sent from the account that received the email. One call can cover emails from several accounts.
-- Folders the user picked are in {}, so pass that account when you look in them. Emails they picked can be in any account: their ids say which.
+- {picked}
+- Emails they picked can be in any account: their ids say which.
 - Folders, Junk sections, sender rules and blocks belong to one account. When the matches for a new folder are in several accounts, call create_smart_folder once for each of those accounts. file_emails files each email into its own account's folder of that name, which has to exist there.",
-        list.join("\n"),
-        home.email
+        list.join("\n")
     )
 }
 
@@ -1474,6 +1482,7 @@ Folders and Junk:
 pub async fn ask(
     app: AppHandle,
     run: String,
+    together: bool,
     mut messages: Vec<Value>,
     decisions: HashMap<String, bool>,
 ) -> Result<ChatReply> {
@@ -1495,7 +1504,7 @@ pub async fn ask(
         let session = state.session().await.map_err(|e| format!("{e:#}"))?;
         let db = state.db.lock().unwrap();
         let model = db.ai_model().ok().flatten().unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
-        (Scope::all(&db, session.account_id)?, model)
+        (Scope { together, ..Scope::all(&db, session.account_id)? }, model)
     };
     let client = ai::client(Duration::from_secs(10 * 60))?;
     let system = system_prompt(&scope);
@@ -1801,6 +1810,8 @@ pub struct ChatSummary {
 #[serde(rename_all = "camelCase")]
 pub struct SavedChat {
     pub id: String,
+    /// The account it belongs to, whose emails it names by their bare ids.
+    pub account: String,
     pub title: String,
     pub messages: Vec<Value>,
     pub pending: Vec<Value>,
@@ -1822,9 +1833,10 @@ pub fn ensure_table(db: &Db) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn list_chats(db: &Db, account_id: i64) -> rusqlite::Result<Vec<ChatSummary>> {
+/// One account's chats, or every account's.
+pub fn list_chats(db: &Db, account_id: Option<i64>) -> rusqlite::Result<Vec<ChatSummary>> {
     let mut stmt = db.conn().prepare(
-        "SELECT id, title, updated_at FROM chats WHERE account_id = ?1 ORDER BY updated_at DESC LIMIT 200",
+        "SELECT id, title, updated_at FROM chats WHERE ?1 IS NULL OR account_id = ?1 ORDER BY updated_at DESC LIMIT 200",
     )?;
     let rows = stmt
         .query_map(params![account_id], |r| {
@@ -1834,17 +1846,19 @@ pub fn list_chats(db: &Db, account_id: i64) -> rusqlite::Result<Vec<ChatSummary>
     rows
 }
 
-pub fn load_chat(db: &Db, account_id: i64, id: &str) -> rusqlite::Result<Option<SavedChat>> {
+pub fn load_chat(db: &Db, id: &str) -> rusqlite::Result<Option<SavedChat>> {
     db.conn()
         .query_row(
-            "SELECT id, title, messages, pending FROM chats WHERE account_id = ?1 AND id = ?2",
-            params![account_id, id],
+            "SELECT c.id, c.title, c.messages, c.pending, a.email
+             FROM chats c JOIN accounts a ON a.id = c.account_id WHERE c.id = ?1",
+            params![id],
             |r| {
                 Ok(SavedChat {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     messages: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     pending: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    account: r.get(4)?,
                 })
             },
         )
@@ -1876,17 +1890,13 @@ pub fn save_chat(
     Ok(())
 }
 
-pub fn delete_chat(db: &Db, account_id: i64, id: &str) -> rusqlite::Result<()> {
-    db.conn()
-        .execute("DELETE FROM chats WHERE account_id = ?1 AND id = ?2", params![account_id, id])?;
+pub fn delete_chat(db: &Db, id: &str) -> rusqlite::Result<()> {
+    db.conn().execute("DELETE FROM chats WHERE id = ?1", params![id])?;
     Ok(())
 }
 
-pub fn rename_chat(db: &Db, account_id: i64, id: &str, title: &str) -> rusqlite::Result<()> {
-    db.conn().execute(
-        "UPDATE chats SET title = ?3 WHERE account_id = ?1 AND id = ?2",
-        params![account_id, id, title.trim()],
-    )?;
+pub fn rename_chat(db: &Db, id: &str, title: &str) -> rusqlite::Result<()> {
+    db.conn().execute("UPDATE chats SET title = ?2 WHERE id = ?1", params![id, title.trim()])?;
     Ok(())
 }
 
@@ -1904,11 +1914,12 @@ pub async fn chat_ask(
     run: String,
     messages: Vec<Value>,
     decisions: HashMap<String, bool>,
+    together: Option<bool>,
 ) -> Result<ChatReply> {
     // The conversation belongs to this account to its end, even if the user
     // switches to another while Claude is working.
     let session = state.session_for(Some(&account)).await.map_err(|e| format!("{e:#}"))?;
-    crate::commands::acting_as(session, ask(app, run, messages, decisions)).await
+    crate::commands::acting_as(session, ask(app, run, together.unwrap_or(false), messages, decisions)).await
 }
 
 #[tauri::command]
@@ -1917,17 +1928,16 @@ pub fn chat_stop(run: String) {
 }
 
 #[tauri::command]
-pub async fn chat_list(state: tauri::State<'_, AppState>) -> Result<Vec<ChatSummary>> {
-    let account_id = account(&state).await?;
+pub async fn chat_list(state: tauri::State<'_, AppState>, all: Option<bool>) -> Result<Vec<ChatSummary>> {
+    let account_id = if all == Some(true) { None } else { Some(account(&state).await?) };
     let db = state.db.lock().unwrap();
     list_chats(&db, account_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn chat_load(state: tauri::State<'_, AppState>, id: String) -> Result<Option<SavedChat>> {
-    let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
-    load_chat(&db, account_id, &id).map_err(|e| e.to_string())
+    load_chat(&db, &id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1946,39 +1956,49 @@ pub async fn chat_save(
 
 #[tauri::command]
 pub async fn chat_delete(state: tauri::State<'_, AppState>, id: String) -> Result<()> {
-    let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
-    delete_chat(&db, account_id, &id).map_err(|e| e.to_string())
+    delete_chat(&db, &id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn chat_rename(state: tauri::State<'_, AppState>, id: String, title: String) -> Result<()> {
-    let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
-    rename_chat(&db, account_id, &id, &title).map_err(|e| e.to_string())
+    rename_chat(&db, &id, &title).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn list_smart_rules(state: tauri::State<'_, AppState>) -> Result<Vec<crate::db::SmartRule>> {
-    let account_id = account(&state).await?;
+pub async fn list_smart_rules(state: tauri::State<'_, AppState>, all: Option<bool>) -> Result<Vec<crate::db::SmartRule>> {
+    let accounts = state.shown(all).await.map_err(|e| format!("{e:#}"))?;
     let db = state.db.lock().unwrap();
-    db.smart_rules(account_id).map_err(|e| e.to_string())
+    let mut rules = Vec::new();
+    for account in accounts {
+        rules.extend(db.smart_rules(account).map_err(|e| e.to_string())?);
+    }
+    Ok(rules)
 }
 
-/// Stops filling a folder. The folder and the mail in it stay.
+/// Stops filling a folder, in the account it's in. The folder and the mail in
+/// it stay.
 #[tauri::command]
-pub async fn delete_smart_rule(state: tauri::State<'_, AppState>, folder_id: i64) -> Result<()> {
-    let account_id = account(&state).await?;
+pub fn delete_smart_rule(state: tauri::State<'_, AppState>, folder_id: i64) -> Result<()> {
     let db = state.db.lock().unwrap();
-    db.delete_smart_rule(account_id, folder_id).map_err(|e| e.to_string())
+    let Some(account) = db.folder_account(folder_id).map_err(|e| e.to_string())? else { return Ok(()) };
+    db.delete_smart_rule(account, folder_id).map_err(|e| e.to_string())
 }
 
-/// One email as the chat shows it, for opening a link in an answer.
+/// One email as the chat shows it, for opening a link in an answer. Its id
+/// always says which account it's in.
 #[tauri::command]
 pub async fn chat_email(state: tauri::State<'_, AppState>, id: String) -> Result<Option<EmailRow>> {
     let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
-    Ok(email_rows(&db, &Scope::all(&db, account_id)?, &[id]).into_iter().next())
+    let found = email_rows(&db, &Scope::all(&db, account_id)?, &[id]).into_iter().next();
+    Ok(found.map(|mut email| {
+        if commands::split_ref(&email.id).0.is_none() {
+            email.id = commands::email_ref(account_id, &email.id);
+        }
+        email
+    }))
 }
 
 /// The emails in one folder or Junk section, for its screen.
@@ -2130,6 +2150,9 @@ mod tests {
         assert!(tool("archive_emails")["input_schema"]["properties"]["account"].is_null());
         let prompt = system_prompt(&scope);
         assert!(prompt.contains("me@gmail.com (Gmail, on screen now") && prompt.contains("me@icloud.com (iCloud Mail"));
+        assert!(prompt.contains("Folders the user picked are in me@gmail.com"));
+        let prompt = system_prompt(&Scope { together: true, ..scope });
+        assert!(!prompt.contains("on screen now") && prompt.contains("as one mailbox"));
     }
 
     #[test]
@@ -2216,14 +2239,18 @@ mod tests {
 
     #[test]
     fn chats_are_saved_per_account() {
-        let (db, account) = seeded();
+        let (db, home, other) = with_another();
         ensure_table(&db).unwrap();
-        save_chat(&db, account, "c1", "Inbox today", &[json!({"role":"user","content":"hi"})], &[]).unwrap();
-        assert_eq!(list_chats(&db, account).unwrap().len(), 1);
-        rename_chat(&db, account, "c1", "Renamed").unwrap();
-        assert_eq!(load_chat(&db, account, "c1").unwrap().unwrap().title, "Renamed");
-        delete_chat(&db, account, "c1").unwrap();
-        assert!(list_chats(&db, account).unwrap().is_empty());
+        save_chat(&db, home, "c1", "Inbox today", &[json!({"role":"user","content":"hi"})], &[]).unwrap();
+        save_chat(&db, other, "c2", "Flights", &[], &[]).unwrap();
+        assert_eq!(list_chats(&db, Some(home)).unwrap().len(), 1);
+        assert_eq!(list_chats(&db, None).unwrap().len(), 2);
+        rename_chat(&db, "c1", "Renamed").unwrap();
+        assert_eq!(load_chat(&db, "c1").unwrap().unwrap().title, "Renamed");
+        // Opened from the list of all of them, it still knows whose it is.
+        assert_eq!(load_chat(&db, "c2").unwrap().unwrap().account, "me@icloud.com");
+        delete_chat(&db, "c1").unwrap();
+        assert!(list_chats(&db, Some(home)).unwrap().is_empty());
     }
 
     #[test]

@@ -121,6 +121,10 @@
 .account:hover, .account.is-open { background: var(--surface-3); }
 .account > svg { flex-shrink: 0; color: var(--ink-2); }
 .account-mark { position: relative; flex-shrink: 0; }
+/* Every account at once: their pictures, tucked one behind the next. */
+.account-stack { display: flex; }
+.account-stack .account-avatar { box-shadow: 0 0 0 1.5px var(--bg, var(--panel)); }
+.account-stack .account-avatar + .account-avatar { margin-left: -9px; }
 /* Something is waiting in another account. */
 .account-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border: 1.5px solid var(--bg, var(--panel)); border-radius: 50%; background: var(--red); }
 .account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -240,6 +244,7 @@ button.crumb:hover { background: var(--surface-3); color: var(--ink-strong); }
 .rule-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-5); padding: 14px; font-size: var(--text-sm); line-height: 19px; }
 .rule-card h3 { font-size: var(--text-xs); line-height: 16px; font-weight: var(--weight-medium); color: var(--ink-2); }
 .rule-card p { margin: -6px 0 2px; color: var(--ink-strong); user-select: text; }
+.rule-card small, .rule-account { display: block; font-size: var(--text-xs); color: var(--ink-2); }
 
 .panel-actions { display: flex; align-items: center; gap: var(--s-3); }
 .title-button {

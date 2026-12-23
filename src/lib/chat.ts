@@ -134,8 +134,25 @@ export const isAutoKey = (e: { key: string; shiftKey: boolean; metaKey: boolean;
 
 // ------------------------------------------------------------- the store
 
-/** The account the chat belongs to. Its chats are its own. */
+/** Whose chats these are: one account's, by address, or ALL of them. */
+let shown = '';
+export const ALL = 'all';
+/** The account the open chat belongs to. Its emails go by their bare ids. */
 let account = '';
+/** The account a new chat goes to. */
+let home = '';
+/** What each account's emails' full ids start with, by address. */
+let accountIds: Record<string, number> = {};
+export const setAccountIds = (ids: Record<string, number>) => void (accountIds = ids);
+
+/** An email's id as the rest of the app knows it, from how this chat does. */
+export const fullId = (id: string) => (/^\d+:/.test(id) || !(account in accountIds) ? id : `${accountIds[account]}:${id}`);
+/** And the other way, so an email reads the same however it got here. */
+const chatId = (id: string) => {
+  const own = `${accountIds[account]}:`;
+  return id.startsWith(own) ? id.slice(own.length) : id;
+};
+const known = (emails: Selection['emails']) => emails.map((e) => ({ ...e, id: chatId(e.id) }));
 
 /** A chat with nothing in it. */
 const EMPTY = {
@@ -214,7 +231,7 @@ async function send(messages: unknown[], fallback: unknown[], asking: string | n
   set({ run, live: [], asking, error: null, returned: null, pending: [], decisions: {} });
   let reply;
   try {
-    reply = await api.chatAsk(account, run, messages, decisions);
+    reply = await api.chatAsk(account, run, messages, shown === ALL, decisions);
   } catch (err) {
     if (state.run !== run) return;
     const message = errorText(err);
@@ -287,18 +304,19 @@ export async function unsaveChat() {
 
 export async function refreshChats() {
   if (!isDesktop) return;
-  const of = account;
+  const of = shown;
   try {
-    const chats = await api.chatList();
-    if (of === account) set({ chats });
+    const chats = await api.chatList(shown === ALL);
+    if (of === shown) set({ chats });
   } catch {
     /* the list stays as it was */
   }
 }
 
-// The chat that was open in each account, reopened at launch and on a switch.
+// The chat that was open in each account, or in all of them together,
+// reopened at launch and on a switch.
 const LAST_KEY = 'glacier.chat.last';
-const lastKey = () => `${LAST_KEY}:${account}`;
+const lastKey = () => `${LAST_KEY}:${shown}`;
 function remember(id: string | null) {
   try {
     if (id) localStorage.setItem(lastKey(), id);
@@ -308,47 +326,64 @@ function remember(id: string | null) {
   }
 }
 
-/** Chats open in the accounts not on screen, saved or not, to go back to. */
-const parked = new Map<string, Partial<State>>();
+/** Chats left open in whatever isn't on screen, saved or not, to go back to. */
+const parked = new Map<string, Partial<State> & { account: string }>();
 
-/** Turns to an account's chats: the one left open there, or at launch the
- *  saved one that was last open. A question still being answered in the
- *  account before is stopped, and waits in the composer for the way back. */
-export async function openAccountChats(email: string) {
-  if (email === account) return;
-  if (state.run) stop();
-  if (account && state.chatId) {
-    const { chatId, title, saved, messages, pending, asking } = state;
-    parked.set(account, { chatId, title, saved, messages, pending, returned: asking });
+/** Turns to an account's chats, or ALL of them: the one left open there, or
+ *  at launch the saved one that was last open. New chats belong to `owner`.
+ *  A question still being answered is stopped, and waits in the composer for
+ *  the way back. */
+export async function openChats(of: string, owner: string) {
+  home = owner;
+  if (of === shown) {
+    // The open chat stays its own account's.
+    if (!state.chatId) account = home;
+    return;
   }
-  account = email;
-  const left = parked.get(email);
-  parked.delete(email);
-  set({ ...EMPTY, chats: [], ...left });
-  if (left) return refreshChats();
-  let id: string | null = null;
+  if (state.run) stop();
+  if (shown && state.chatId) {
+    const { chatId, title, saved, messages, pending, asking } = state;
+    parked.set(shown, { account, chatId, title, saved, messages, pending, returned: asking });
+  }
+  const first = shown === '';
+  shown = of;
+  account = home;
+  const left = parked.get(of);
+  parked.delete(of);
+  set({ ...EMPTY, chats: [] });
+  if (left && !left.saved) {
+    const { account: whose, ...chat } = left;
+    account = whose;
+    set(chat);
+    return refreshChats();
+  }
+  // A saved chat is read again: it may have gone on somewhere else.
+  let id: string | null = left?.chatId ?? null;
   try {
     // Kept without an account's name while there could only be one.
     const old = localStorage.getItem(LAST_KEY);
     if (old) {
-      localStorage.setItem(lastKey(), old);
+      localStorage.setItem(`${LAST_KEY}:${home}`, old);
       localStorage.removeItem(LAST_KEY);
     }
-    id = localStorage.getItem(lastKey());
+    id ??= localStorage.getItem(lastKey());
+    // The first launch on all accounts carries on where one account was.
+    if (first && of === ALL && !id) {
+      id = localStorage.getItem(`${LAST_KEY}:${home}`);
+      localStorage.removeItem(`${LAST_KEY}:${home}`);
+    }
   } catch {
     /* nothing to restore */
   }
   if (id && !state.chatId && state.messages.length === 0) await openChat(id);
-  else await refreshChats();
+  await refreshChats();
 }
 
 /** Lets go of a disconnected account's chats. */
 export function forgetAccountChats(email: string) {
-  parked.delete(email);
-  if (email === account) {
-    newChat({ quiet: true });
-    account = '';
-  }
+  for (const [of, chat] of parked) if (of === email || chat.account === email) parked.delete(of);
+  if (email === account) newChat({ quiet: true });
+  if (email === shown) shown = '';
   try {
     localStorage.removeItem(`${LAST_KEY}:${email}`);
   } catch {
@@ -358,10 +393,10 @@ export function forgetAccountChats(email: string) {
 
 export async function openChat(id: string) {
   if (state.run || id === state.chatId) return;
-  const of = account;
+  const of = shown;
   try {
     const chat = await api.chatLoad(id);
-    if (of !== account) return;
+    if (of !== shown) return;
     if (!chat) {
       remember(null);
       return void refreshChats();
@@ -379,6 +414,7 @@ export async function openChat(id: string) {
     }
     offerBack();
     remember(chat.id);
+    account = chat.account;
     set({
       chatId: chat.id,
       title: chat.title,
@@ -415,12 +451,12 @@ export async function deleteChat(id: string) {
 export function bringEmails(emails: Selection['emails']) {
   if (emails.length === 0) return;
   newChat();
-  set({ selection: { emails, folders: [] } });
+  set({ selection: { emails: known(emails), folders: [] } });
 }
 
 /** Puts emails in the composer of the chat that's open, to ask about them there. */
 export function pickEmails(emails: Selection['emails']) {
-  if (emails.length > 0) set({ selection: { emails, folders: [] } });
+  if (emails.length > 0) set({ selection: { emails: known(emails), folders: [] } });
 }
 
 /** Adds emails and folders to what's already waiting in the composer. */
@@ -428,7 +464,7 @@ export function addToSelection(more: Partial<Selection>) {
   const { emails, folders } = state.selection ?? { emails: [], folders: [] };
   set({
     selection: {
-      emails: [...emails, ...(more.emails ?? []).filter((m) => !emails.some((e) => e.id === m.id))],
+      emails: [...emails, ...known(more.emails ?? []).filter((m) => !emails.some((e) => e.id === m.id))],
       folders: [...new Set([...folders, ...(more.folders ?? [])])],
     },
   });
@@ -507,13 +543,14 @@ export function stop() {
 function offerBack() {
   if (state.saved || state.messages.length === 0) return;
   const { chatId, title, messages, pending } = state;
-  const of = account;
+  const [of, whose] = [shown, account];
   toast('That chat wasn’t saved', {
     action: {
       label: 'Bring back',
       run: () => {
-        if (state.run || of !== account) return;
+        if (state.run || of !== shown) return;
         newChat();
+        account = whose;
         set({ chatId, title, messages, pending });
       },
     },
@@ -524,6 +561,7 @@ export function newChat({ quiet = false } = {}) {
   if (!quiet) offerBack();
   if (state.run) stop();
   remember(null);
+  account = home;
   set(EMPTY);
 }
 

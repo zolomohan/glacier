@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::model::{Address, GatekeeperMode, Placement, Reason, RuleStatus, SenderStatus};
@@ -75,6 +76,9 @@ pub enum View {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Folder {
     pub id: i64,
+    /// The same folder in every account shown, by id, `id` first. More than
+    /// one only when several accounts are listed together.
+    pub ids: Vec<i64>,
     pub name: String,
     pub gmail_label_id: String,
     pub message_count: i64,
@@ -119,6 +123,9 @@ pub struct MessageSummary {
     pub ai_subject: Option<String>,
     /// important | high | low, as the user set it; None is normal.
     pub priority: Option<String>,
+    pub account_id: i64,
+    /// The address of the account it's in, filled in when there are several.
+    pub account: Option<String>,
 }
 
 impl MessageSummary {
@@ -148,7 +155,7 @@ const AWAITING_DECISION: &str = "m.placement IN ('gatekeeper', 'blocked')
 const MESSAGE_COLUMNS: &str = "m.gmail_message_id, m.gmail_thread_id, s.display_name, \
      s.email, s.domain, s.status, m.subject, m.snippet, m.received_at, \
      m.is_unread, m.is_starred, m.placement, m.reason, m.ai_category, m.ai_kind, m.ai_reason, \
-     m.ai_subject, m.priority";
+     m.ai_subject, m.priority, m.account_id";
 
 fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
     Ok(MessageSummary {
@@ -180,6 +187,8 @@ fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         ai_reason: r.get(15)?,
         ai_subject: r.get(16)?,
         priority: r.get(17)?,
+        account_id: r.get(18)?,
+        account: None,
     })
 }
 
@@ -278,6 +287,8 @@ pub struct MessageRecord {
 #[serde(rename_all = "camelCase")]
 pub struct SmartRule {
     pub id: i64,
+    /// The address of the account it files mail in.
+    pub account: String,
     pub folder_id: i64,
     pub name: String,
     pub gmail_label_id: String,
@@ -807,6 +818,7 @@ impl Db {
         let rows = stmt.query_map(params![account_id], |r| {
             Ok(Folder {
                 id: r.get(0)?,
+                ids: vec![r.get(0)?],
                 name: r.get(1)?,
                 gmail_label_id: r.get(2)?,
                 message_count: r.get(3)?,
@@ -815,6 +827,49 @@ impl Db {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The folders of several accounts as one list: folders with the same
+    /// name, however it's capitalised, are one folder with all their mail.
+    pub fn list_folders_in(&self, accounts: &[i64]) -> Result<Vec<Folder>> {
+        let mut out: Vec<Folder> = Vec::new();
+        // Each path as it was first spelled, so receipts/Uber in one account
+        // sits under Receipts from another.
+        let mut spelled: HashMap<String, String> = HashMap::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for account in accounts {
+            for mut folder in self.list_folders(*account)? {
+                let mut name = String::new();
+                for part in folder.name.split('/') {
+                    let path = if name.is_empty() { part.to_string() } else { format!("{name}/{part}") };
+                    name = spelled.entry(path.to_lowercase()).or_insert(path).clone();
+                }
+                folder.name = name;
+                match at.get(&folder.name) {
+                    Some(&i) => {
+                        let into = &mut out[i];
+                        into.ids.extend(folder.ids);
+                        into.message_count += folder.message_count;
+                        into.unread_count += folder.unread_count;
+                        into.sender_count += folder.sender_count;
+                    }
+                    None => {
+                        at.insert(folder.name.clone(), out.len());
+                        out.push(folder);
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|f| f.name.to_lowercase());
+        Ok(out)
+    }
+
+    /// The account a folder is in, from the folder's id alone.
+    pub fn folder_account(&self, folder_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT account_id FROM folders WHERE id = ?1", params![folder_id], |r| r.get(0))
+            .optional()?)
     }
 
     /// What counts as being in a folder.
@@ -1507,7 +1562,7 @@ impl Db {
     ///
     /// Shared by the list and its count so the number over a screen cannot
     /// disagree with the rows under it — they are one filter, written once.
-    /// `?1` is the account; every slot after it is the caller's.
+    /// The caller says which account, and every parameter slot is its own.
     fn message_predicate(&self, account_id: i64, view: View) -> Result<String> {
         // Gmail's labels stay authoritative for its own folders, so a message
         // the user trashed on their phone leaves these lists on next sync
@@ -1583,14 +1638,54 @@ impl Db {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<MessageSummary>> {
-        self.list_messages_sorted(account_id, view, query, unread_only, limit, offset, Sort::Newest)
+        self.list_messages_sorted(&[account_id], view, query, unread_only, limit, offset, Sort::Newest)
     }
 
-    /// `list_messages`, in the order the user picked for that screen.
+    /// One screen over several accounts, as a SQL predicate that names them.
+    ///
+    /// Each account keeps its own test: a folder is another row with another
+    /// label in each, and label ids repeat from one Gmail account to the next.
+    fn screen_predicate(&self, accounts: &[i64], view: View, searching: bool) -> Result<String> {
+        let mut each = Vec::new();
+        for &account_id in accounts {
+            let view = match view {
+                View::Folder(id) if accounts.len() > 1 => match self.folder_like(account_id, id)? {
+                    Some(own) => View::Folder(own),
+                    None => continue,
+                },
+                v => v,
+            };
+            let mut predicate = self.message_predicate(account_id, view)?;
+            if view == View::Mail && !searching {
+                predicate.push_str(&self.not_transactions(account_id)?);
+            }
+            each.push(format!("(m.account_id = {account_id} AND {predicate})"));
+        }
+        Ok(if each.is_empty() { "0".into() } else { format!("({})", each.join(" OR ")) })
+    }
+
+    /// This account's folder of the same name as `folder_id`, which may be in
+    /// another account.
+    fn folder_like(&self, account_id: i64, folder_id: i64) -> Result<Option<i64>> {
+        let found = self
+            .conn
+            .query_row("SELECT account_id, name FROM folders WHERE id = ?1", params![folder_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        Ok(match found {
+            Some((home, _)) if home == account_id => Some(folder_id),
+            Some((_, name)) => self.folder_by_name(account_id, &name)?.map(|(id, _, _)| id),
+            None => None,
+        })
+    }
+
+    /// `list_messages`, for one account or several together, in the order the
+    /// user picked for that screen.
     #[allow(clippy::too_many_arguments)]
     pub fn list_messages_sorted(
         &self,
-        account_id: i64,
+        accounts: &[i64],
         view: View,
         query: Option<&str>,
         unread_only: bool,
@@ -1598,11 +1693,8 @@ impl Db {
         offset: i64,
         sort: Sort,
     ) -> Result<Vec<MessageSummary>> {
-        let mut predicate = self.message_predicate(account_id, view)?;
-        if view == View::Mail && query.is_none() {
-            predicate.push_str(&self.not_transactions(account_id)?);
-        }
-        let (needle, search) = Self::search_clause(query, 4);
+        let predicate = self.screen_predicate(accounts, view, query.is_some())?;
+        let (needle, search) = Self::search_clause(query, 3);
         let unread = if unread_only { "AND m.is_unread = 1" } else { "" };
 
         // `id` breaks ties on the timestamp. A bulk send lands dozens of
@@ -1612,16 +1704,16 @@ impl Db {
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS}
              FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
-             WHERE m.account_id = ?1 AND {predicate} {unread} {search}
+             WHERE {predicate} {unread} {search}
              ORDER BY {order}
-             LIMIT ?2 OFFSET ?3",
+             LIMIT ?1 OFFSET ?2",
             order = sort.order_by(),
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = match &needle {
-            Some(n) => stmt.query_map(params![account_id, limit, offset, n], map_message_row)?,
-            None => stmt.query_map(params![account_id, limit, offset], map_message_row)?,
+            Some(n) => stmt.query_map(params![limit, offset, n], map_message_row)?,
+            None => stmt.query_map(params![limit, offset], map_message_row)?,
         };
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -1638,22 +1730,19 @@ impl Db {
         query: Option<&str>,
         unread_only: bool,
     ) -> Result<i64> {
-        let mut predicate = self.message_predicate(account_id, view)?;
-        if view == View::Mail && query.is_none() {
-            predicate.push_str(&self.not_transactions(account_id)?);
-        }
-        let (needle, search) = Self::search_clause(query, 2);
+        let predicate = self.screen_predicate(&[account_id], view, query.is_some())?;
+        let (needle, search) = Self::search_clause(query, 1);
         let unread = if unread_only { "AND m.is_unread = 1" } else { "" };
 
         let sql = format!(
             "SELECT COUNT(*)
              FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
-             WHERE m.account_id = ?1 AND {predicate} {unread} {search}"
+             WHERE {predicate} {unread} {search}"
         );
 
         Ok(match &needle {
-            Some(n) => self.conn.query_row(&sql, params![account_id, n], |r| r.get(0))?,
-            None => self.conn.query_row(&sql, params![account_id], |r| r.get(0))?,
+            Some(n) => self.conn.query_row(&sql, params![n], |r| r.get(0))?,
+            None => self.conn.query_row(&sql, [], |r| r.get(0))?,
         })
     }
 
@@ -2487,8 +2576,8 @@ impl Db {
 
     pub fn smart_rules(&self, account_id: i64) -> Result<Vec<SmartRule>> {
         let mut stmt = self.conn.prepare(
-            "SELECT r.id, r.folder_id, f.name, f.gmail_label_id, r.description
-             FROM smart_rules r JOIN folders f ON f.id = r.folder_id
+            "SELECT r.id, r.folder_id, f.name, f.gmail_label_id, r.description, a.email
+             FROM smart_rules r JOIN folders f ON f.id = r.folder_id JOIN accounts a ON a.id = r.account_id
              WHERE r.account_id = ?1 ORDER BY f.name",
         )?;
         let rows = stmt
@@ -2501,6 +2590,7 @@ impl Db {
                     name,
                     gmail_label_id: r.get(3)?,
                     description: r.get(4)?,
+                    account: r.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2515,12 +2605,14 @@ impl Db {
         Ok(())
     }
 
-    /// A folder by its full name, e.g. "Flights" or "Junk/Marketing".
+    /// A folder by its full name, e.g. "Flights" or "Junk/Marketing". One
+    /// spelled exactly so comes before one that differs in capitals.
     pub fn folder_named(&self, account_id: i64, name: &str) -> Result<Option<(i64, String)>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, gmail_label_id FROM folders WHERE account_id = ?1 AND name = ?2",
+                "SELECT id, gmail_label_id FROM folders WHERE account_id = ?1 AND name = ?2 COLLATE NOCASE
+                 ORDER BY name = ?2 DESC LIMIT 1",
                 params![account_id, name.trim()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -2872,7 +2964,7 @@ mod tests {
         assert_eq!(account.provider, crate::mail::Provider::Gmail);
         assert_eq!(db.history_id(id).unwrap().as_deref(), Some("123"));
         assert_eq!(db.list_folders(id).unwrap().len(), 1);
-        assert_eq!(crate::chat::list_chats(&db, id).unwrap().len(), 1);
+        assert_eq!(crate::chat::list_chats(&db, Some(id)).unwrap().len(), 1);
         let mail: i64 = db.conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
         assert_eq!(mail, 1);
         assert!(crate::icloud::store::folders(&db.conn, id).unwrap().is_empty());
@@ -3040,7 +3132,7 @@ mod tests {
         db.set_priority(account, "msg-c@x.example-3000", "low").unwrap();
         assert_eq!(db.view_count(account, View::Important).unwrap(), 1);
         let order = |sort| {
-            db.list_messages_sorted(account, View::Mail, None, false, 10, 0, sort)
+            db.list_messages_sorted(&[account], View::Mail, None, false, 10, 0, sort)
                 .unwrap()
                 .into_iter()
                 .map(|m| m.sender_email)
@@ -3487,6 +3579,49 @@ mod tests {
     /// index referenced a column that wasn't there yet and every upgrade failed
     /// to open its own database. A fresh in-memory database can't show that,
     /// because there the CREATE TABLE really does create the column.
+    #[test]
+    fn several_accounts_read_as_one_mailbox() {
+        let (db, a) = db();
+        let b = db.upsert_account(&addr("me@icloud.com")).unwrap();
+        // The same mailing, under the same id, reached both.
+        for account in [a, b] {
+            record(&db, account, "shop@example.com", "t1", 1000, Placement::Inbox);
+        }
+        record(&db, a, "ann@example.com", "t2", 3000, Placement::Inbox);
+        record(&db, b, "bo@example.com", "t3", 2000, Placement::Inbox);
+        // One label id, two different folders.
+        let theirs = db.upsert_folder(a, "Receipts", "Label_1").unwrap();
+        let trips = db.upsert_folder(b, "Trips", "Label_1").unwrap();
+        let ours = db.upsert_folder(b, "receipts", "Label_2").unwrap();
+        let uber = db.upsert_folder(b, "receipts/Uber", "Label_3").unwrap();
+        db.set_message_folder(a, "msg-shop@example.com-1000", Some(theirs)).unwrap();
+        db.apply_labels(a, "msg-shop@example.com-1000", &["Label_1"], &[]).unwrap();
+        db.set_message_folder(b, "msg-shop@example.com-1000", Some(uber)).unwrap();
+
+        let list = |accounts: &[i64], view| -> Vec<(i64, i64)> {
+            db.list_messages_sorted(accounts, view, None, false, 10, 0, Sort::Newest)
+                .unwrap()
+                .into_iter()
+                .map(|m| (m.account_id, m.received_at))
+                .collect()
+        };
+        assert_eq!(list(&[a, b], View::Mail), [(a, 3000), (b, 2000)], "by date, not by account");
+        assert_eq!(list(&[b], View::Mail), [(b, 2000)]);
+        assert_eq!(list(&[a, b], View::Folder(theirs)).len(), 2, "with the other account's subfolder");
+        assert_eq!(list(&[a, b], View::Folder(ours)).len(), 2, "whichever account's folder is named");
+        assert_eq!(list(&[a, b], View::Folder(trips)), []);
+        assert_eq!(list(&[a], View::Folder(theirs)), [(a, 1000)]);
+        let found = db.list_messages_sorted(&[a, b], View::Mail, Some("bo@"), false, 10, 0, Sort::Newest).unwrap();
+        assert_eq!(found.len(), 1);
+
+        let folders = db.list_folders_in(&[a, b]).unwrap();
+        let names: Vec<&str> = folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Receipts", "Receipts/Uber", "Trips"]);
+        assert_eq!((folders[0].id, folders[0].ids.as_slice()), (theirs, [theirs, ours].as_slice()));
+        assert_eq!(db.folder_account(uber).unwrap(), Some(b));
+        assert_eq!(db.list_folders_in(&[b]).unwrap()[0].name, "receipts");
+    }
+
     #[test]
     fn a_database_from_before_folders_still_opens() {
         let conn = Connection::open_in_memory().unwrap();

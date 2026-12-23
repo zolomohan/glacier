@@ -151,6 +151,14 @@ impl AppState {
         Ok((session, id.to_string()))
     }
 
+    /// The accounts a screen shows: every one, or only the one on screen.
+    pub(crate) async fn shown(&self, all: Option<bool>) -> Result<Vec<i64>> {
+        if all != Some(true) {
+            return Ok(vec![self.session().await?.account_id]);
+        }
+        Ok(self.db.lock().unwrap().list_accounts()?.into_iter().map(|a| a.id).collect())
+    }
+
     /// Opens an account, or finds it already open.
     ///
     /// Nothing is asked of the network or the Keychain here: each client reads
@@ -219,6 +227,7 @@ impl AppState {
             .into_iter()
             .map(|row| {
                 let info = AccountInfo {
+                    id: row.id,
                     is_active: open.active == Some(row.id),
                     needs_sign_in: open
                         .by_account
@@ -239,6 +248,8 @@ impl AppState {
 
 #[derive(Debug, Serialize)]
 pub struct AccountInfo {
+    /// What `email_ref` calls it.
+    pub id: i64,
     pub email: String,
     pub display_name: Option<String>,
     pub picture_url: Option<String>,
@@ -561,6 +572,7 @@ pub async fn sync_now(
 // ---- reading ----
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn list_messages(
     state: tauri::State<'_, AppState>,
     view: View,
@@ -569,25 +581,38 @@ pub async fn list_messages(
     limit: Option<i64>,
     offset: Option<i64>,
     sort: Option<crate::db::Sort>,
+    all: Option<bool>,
 ) -> CmdResult<Vec<MessageSummary>> {
-    let session = match state.session().await {
-        Ok(s) => s,
+    let accounts = match state.shown(all).await {
+        Ok(a) => a,
         Err(e) => return fail(e),
     };
     let db = state.db.lock().unwrap();
     let query = query.filter(|q| !q.trim().is_empty());
-    match db.list_messages_sorted(
-        session.account_id,
+    let rows = db.list_messages_sorted(
+        &accounts,
         view,
         query.as_deref(),
         unread_only.unwrap_or(false),
         limit.unwrap_or(200),
         offset.unwrap_or(0),
         sort.unwrap_or_default(),
-    ) {
-        Ok(rows) => Ok(rows),
+    );
+    match rows.and_then(|rows| Ok((rows, db.list_accounts()?))) {
+        Ok((rows, known)) => Ok(rows.into_iter().map(|m| named(m, &known)).collect()),
         Err(e) => fail(e),
     }
+}
+
+/// An email as a list hands it out: its id says which account it's in, so
+/// whatever is done to it later happens there, and so does its address when
+/// there's more than one it could be.
+fn named(mut m: MessageSummary, known: &[crate::db::AccountRow]) -> MessageSummary {
+    m.gmail_message_id = email_ref(m.account_id, &m.gmail_message_id);
+    if known.len() > 1 {
+        m.account = known.iter().find(|a| a.id == m.account_id).map(|a| a.email.clone());
+    }
+    m
 }
 
 /// How many messages the same screen holds, under the same search and filter.
@@ -619,26 +644,26 @@ pub async fn count_messages(
 }
 
 #[tauri::command]
-pub async fn counts(state: tauri::State<'_, AppState>) -> CmdResult<Counts> {
-    let session = match state.session().await {
-        Ok(s) => s,
+pub async fn counts(state: tauri::State<'_, AppState>, all: Option<bool>) -> CmdResult<Counts> {
+    let accounts = match state.shown(all).await {
+        Ok(a) => a,
         Err(e) => return fail(e),
     };
     let db = state.db.lock().unwrap();
-    let id = session.account_id;
-    let get = |v: View| db.view_count(id, v).unwrap_or(0);
+    let get = |v: View| accounts.iter().map(|id| db.view_count(*id, v).unwrap_or(0)).sum();
+    let unread = |v: View| accounts.iter().map(|id| db.unread_count(*id, v).unwrap_or(0)).sum();
     Ok(Counts {
         inbox: get(View::Inbox),
-        inbox_unread: db.unread_count(id, View::Inbox).unwrap_or(0),
+        inbox_unread: unread(View::Inbox),
         gatekeeper: get(View::Gatekeeper),
         spam: get(View::Spam),
         trash: get(View::Trash),
         drafts: get(View::Drafts),
         starred: get(View::Starred),
-        important_unread: db.unread_count(id, View::Important).unwrap_or(0),
-        mail_unread: db.unread_count(id, View::Mail).unwrap_or(0),
-        other_unread: db.unread_count(id, View::Other).unwrap_or(0),
-        promotions_unread: db.unread_count(id, View::Promotions).unwrap_or(0),
+        important_unread: unread(View::Important),
+        mail_unread: unread(View::Mail),
+        other_unread: unread(View::Other),
+        promotions_unread: unread(View::Promotions),
     })
 }
 
@@ -1026,13 +1051,12 @@ pub async fn clear_rule(
 
 /// The folders the user has made, with what is in each.
 #[tauri::command]
-pub async fn list_folders(state: tauri::State<'_, AppState>) -> CmdResult<Vec<Folder>> {
-    let session = match state.session().await {
-        Ok(s) => s,
+pub async fn list_folders(state: tauri::State<'_, AppState>, all: Option<bool>) -> CmdResult<Vec<Folder>> {
+    let accounts = match state.shown(all).await {
+        Ok(a) => a,
         Err(e) => return fail(e),
     };
-    let db = state.db.lock().unwrap();
-    db.list_folders(session.account_id).or_else(fail)
+    state.db.lock().unwrap().list_folders_in(&accounts).or_else(fail)
 }
 
 /// Creates a folder, which means creating the Gmail label behind it.
@@ -1090,12 +1114,12 @@ pub async fn create_folder(
 /// shows up in the inbox list again rather than disappearing.
 #[tauri::command]
 pub async fn delete_folder(state: tauri::State<'_, AppState>, folder_id: i64) -> CmdResult<()> {
-    let session = match state.session().await {
-        Ok(s) => s,
-        Err(e) => return fail(e),
-    };
     let db = state.db.lock().unwrap();
-    db.delete_folder(session.account_id, folder_id).or_else(fail)
+    match db.folder_account(folder_id) {
+        Ok(Some(account)) => db.delete_folder(account, folder_id).or_else(fail),
+        Ok(None) => Ok(()),
+        Err(e) => fail(e),
+    }
 }
 
 /// Undoes the decision just made: drops the rule *and* puts the mail back.
@@ -1585,10 +1609,34 @@ pub async fn change_messages(
     if message_ids.is_empty() {
         return Ok(());
     }
-    let session = match state.session().await {
-        Ok(s) => s,
+    // Each account's own provider is told about its own mail. One that can't
+    // be reached doesn't keep the rest from changing.
+    let mut result = Ok(());
+    for (session, ids) in match by_account(&state, &message_ids).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
-    };
+    } {
+        if let Err(e) = change_in(&state, &session, &ids, change).await {
+            result = result.and(fail(e));
+        }
+    }
+    result
+}
+
+/// Splits emails by the account each is in, with their own ids there.
+async fn by_account(state: &AppState, emails: &[String]) -> Result<Vec<(Arc<Session>, Vec<String>)>> {
+    let mut out: Vec<(Arc<Session>, Vec<String>)> = Vec::new();
+    for email in emails {
+        let (session, id) = state.session_of(email).await?;
+        match out.iter_mut().find(|(s, _)| s.account_id == session.account_id) {
+            Some((_, ids)) => ids.push(id),
+            None => out.push((session, vec![id])),
+        }
+    }
+    Ok(out)
+}
+
+async fn change_in(state: &AppState, session: &Session, ids: &[String], change: BulkChange) -> Result<()> {
     let (add, remove): (&[&str], &[&str]) = match change {
         BulkChange::Archive => (&[], &[label::INBOX]),
         BulkChange::Read => (&[], &[label::UNREAD]),
@@ -1596,21 +1644,17 @@ pub async fn change_messages(
         BulkChange::Star => (&[label::STARRED], &[]),
         BulkChange::Unstar => (&[], &[label::STARRED]),
         BulkChange::Trash => {
-            if let Err(e) = session.mail.batch_trash(&message_ids, true, &[]).await {
-                return fail(e);
-            }
+            session.mail.batch_trash(ids, true, &[]).await?;
             let db = state.db.lock().unwrap();
-            for id in &message_ids {
+            for id in ids {
                 let _ = db.set_message_trashed(session.account_id, id, true);
             }
             return Ok(());
         }
     };
-    if let Err(e) = session.mail.batch_modify(&message_ids, add, remove).await {
-        return fail(e);
-    }
+    session.mail.batch_modify(ids, add, remove).await?;
     let db = state.db.lock().unwrap();
-    for id in &message_ids {
+    for id in ids {
         if let Err(e) = db.apply_labels(session.account_id, id, add, remove) {
             tracing::warn!("could not mirror a label change locally: {e:#}");
         }
@@ -1870,7 +1914,6 @@ pub async fn ai_status(state: tauri::State<'_, AppState>) -> CmdResult<AiInfo> {
     let status = tauri::async_runtime::spawn_blocking(crate::ai::status)
         .await
         .map_err(|e| e.to_string())?;
-    let session = state.session().await.ok();
     let db = state.db.lock().unwrap();
     let model = db
         .ai_model()
@@ -1878,9 +1921,12 @@ pub async fn ai_status(state: tauri::State<'_, AppState>) -> CmdResult<AiInfo> {
         .flatten()
         .unwrap_or_else(|| crate::ai::DEFAULT_MODEL.to_string());
     let since = crate::db::now_ms() - 30 * 24 * 60 * 60 * 1000;
-    let triaged_recently = session
-        .map(|s| db.triaged_since(s.account_id, since).unwrap_or(0))
-        .unwrap_or(0);
+    let triaged_recently = db
+        .list_accounts()
+        .unwrap_or_default()
+        .iter()
+        .map(|a| db.triaged_since(a.id, since).unwrap_or(0))
+        .sum();
     Ok(AiInfo {
         status,
         model,
@@ -1946,24 +1992,27 @@ fn is_publishable_key(key: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
 }
 
-/// Triages inbox mail from the last `days` days that Claude hasn't seen yet.
+/// Triages inbox mail from the last `days` days that Claude hasn't seen yet,
+/// in every account.
 #[tauri::command]
 pub async fn triage_recent(
     state: tauri::State<'_, AppState>,
     days: i64,
 ) -> CmdResult<crate::sync::TriageReport> {
-    let session = match state.session().await {
-        Ok(s) => s,
-        Err(e) => return fail(e),
-    };
+    let accounts = { state.db.lock().unwrap().list_accounts() }.or_else(fail)?;
     let cred = crate::ai::credential_async().await?;
-    let engine = SyncEngine::new(session.mail.clone(), state.db.clone(), session.account_id)
-        .with_claude(Some(cred));
     let since = crate::db::now_ms() - days.clamp(1, 365) * 24 * 60 * 60 * 1000;
-    match engine.triage(since, 5000).await {
-        Ok(r) => Ok(r),
-        Err(e) => fail(e),
+    let mut total = crate::sync::TriageReport::default();
+    for account in accounts {
+        let session = state.session_for(Some(&account.email)).await.or_else(fail)?;
+        let engine = SyncEngine::new(session.mail.clone(), state.db.clone(), session.account_id)
+            .with_claude(Some(cred.clone()));
+        let report = engine.triage(since, 5000).await.or_else(fail)?;
+        total.triaged += report.triaged;
+        total.promotions += report.promotions;
+        total.filed += report.filed;
     }
+    Ok(total)
 }
 
 #[derive(Debug, Serialize)]
@@ -2181,6 +2230,18 @@ mod tests {
         // A chat begun in the other account keeps its bare ids there.
         let (session, _) = acting_as(icloud.clone(), state.session_of("ic01")).await.unwrap();
         assert_eq!(session.account_id, icloud.account_id);
+    }
+
+    #[tokio::test]
+    async fn a_selection_is_split_by_account() {
+        let state = state();
+        let all = state.shown(Some(true)).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(state.shown(None).await.unwrap(), all[..1]);
+        let ids = [email_ref(all[1], "x"), email_ref(all[0], "a"), email_ref(all[1], "y"), "b".to_string()];
+        let split: Vec<(i64, Vec<String>)> =
+            by_account(&state, &ids).await.unwrap().into_iter().map(|(s, ids)| (s.account_id, ids)).collect();
+        assert_eq!(split, [(all[1], vec!["x".into(), "y".into()]), (all[0], vec!["a".into(), "b".into()])]);
     }
 
     #[test]

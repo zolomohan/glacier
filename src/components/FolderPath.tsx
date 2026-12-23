@@ -46,9 +46,11 @@ export function FolderPath({
 }
 
 /** What Claude files into this folder, behind a button beside its name. */
-export function RuleButton({ rule, onStop }: { rule: SmartRule; onStop: () => void }) {
+export function RuleButton({ rules, onStop }: { rules: SmartRule[]; onStop: () => void }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  // Accounts usually share a description, and then it's said once.
+  const said = [...new Set(rules.map((r) => r.description))];
   return (
     <>
       <button
@@ -56,7 +58,7 @@ export function RuleButton({ rule, onStop }: { rule: SmartRule; onStop: () => vo
         className={`round rule-button ${open ? 'is-open' : ''}`}
         aria-label="Smart folder filter"
         aria-expanded={open}
-        data-tip={open ? undefined : rule.description}
+        data-tip={open ? undefined : said.join(' · ')}
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name="sparkles" size={13} strokeWidth={2.2} />
@@ -64,7 +66,12 @@ export function RuleButton({ rule, onStop }: { rule: SmartRule; onStop: () => vo
       <Popover open={open} onClose={() => setOpen(false)} anchor={button} width={260} label="Smart folder filter">
         <div className="rule-card">
           <h3>Claude files here</h3>
-          <p>{rule.description}</p>
+          {said.map((d) => (
+            <p key={d}>
+              {d}
+              {said.length > 1 && <small>{rules.filter((r) => r.description === d).map((r) => r.account).join(', ')}</small>}
+            </p>
+          ))}
           <Button
             size="sm"
             onClick={() => {

@@ -112,7 +112,7 @@ export function Settings({
             <div className="settings-main" key={section}>
               <h1>{LABELS[section]}</h1>
               {section === 'claude' && <ClaudePanel ai={ai} onChanged={onAiChanged} />}
-              {section === 'folders' && <FoldersPanel onChanged={onRulesChanged} />}
+              {section === 'folders' && <FoldersPanel several={accounts.length > 1} onChanged={onRulesChanged} />}
               {section === 'account' && (
                 <AccountPanel accounts={accounts} onDisconnect={onDisconnect} onAdd={onAdd} onSignIn={onSignIn} onPicture={onPicture} />
               )}
@@ -430,16 +430,16 @@ function LogosGroup() {
   );
 }
 
-function FoldersPanel({ onChanged }: { onChanged: () => void }) {
+function FoldersPanel({ several, onChanged }: { several: boolean; onChanged: () => void }) {
   const [rules, setRules] = useState<SmartRule[] | null>(null);
-  const load = () => api.listSmartRules().then(setRules).catch((e) => toastError(errorText(e)));
+  const load = () => api.listSmartRules(true).then(setRules).catch((e) => toastError(errorText(e)));
   useEffect(() => {
     void load();
   }, []);
   const stop = async (r: SmartRule) => {
     try {
       await api.deleteSmartRule(r.folderId);
-      toast(`Claude won't file new mail into ${r.name.slice(r.name.lastIndexOf('/') + 1)} any more`);
+      toast(`Claude won't file new mail into ${r.name.slice(r.name.lastIndexOf('/') + 1)}${several ? ` in ${r.account}` : ''} any more`);
       await load();
       onChanged();
     } catch (e) {
@@ -472,6 +472,7 @@ function FoldersPanel({ onChanged }: { onChanged: () => void }) {
                 }
               >
                 {r.description}
+                {several && <small className="rule-account">{r.account}</small>}
               </Row>
             ))}
         </Group>
