@@ -5,6 +5,51 @@
 .agent-side { flex: none; min-width: 320px; max-width: calc(100% - 400px); container: agent / inline-size; }
 .drawer.is-right { margin-left: auto; width: 440px; border-radius: var(--r-xl) 0 0 var(--r-xl); container: agent / inline-size; overflow: hidden; }
 
+/* Shrunk to the corner, over the mail. */
+.agent-popup {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 35;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  border: var(--hairline) solid var(--menu-line);
+  border-radius: var(--r-xl);
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  transform-origin: 100% 100%;
+  container: agent / inline-size;
+}
+.agent-popup .agent-hero { padding-top: 110px; }
+.agent-popup .agent-mark { top: -118px; height: 260px; }
+.agent-corner { position: absolute; top: 0; left: 0; z-index: 6; width: 14px; height: 14px; outline: none; cursor: nwse-resize; touch-action: none; }
+.agent-corner::after { content: ''; position: absolute; inset: 5px -8px -8px 5px; border: solid var(--ink-3); border-width: 2px 0 0 2px; border-top-left-radius: 7px; opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease); }
+.agent-corner:is(:hover, :active, :focus-visible)::after { opacity: 1; }
+.agent-corner:is(:active, :focus-visible)::after { border-color: var(--accent); }
+
+.agent-bubble {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 35;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: var(--shadow-pop);
+  color: var(--on-accent);
+  cursor: default;
+}
+.agent-bubble:hover { filter: brightness(1.1); }
+.agent-bubble > i { position: absolute; top: 1px; right: 1px; width: 12px; height: 12px; border: 2px solid var(--panel); border-radius: 50%; background: var(--amber); }
+.agent-bubble.is-working::after { content: ''; position: absolute; inset: -4px; border: 2px solid transparent; border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
+/* What sits at the bottom right keeps clear of the button. */
+.has-agent-bubble .reader-reply-actions { padding-right: 60px; }
+@container mail (max-width: 640px) { .has-agent-bubble .mail-rows { padding-bottom: 76px; } }
+
 /* The gap between the two panels is the handle; the line shows on use. */
 .agent-grip { position: relative; z-index: 2; flex: none; width: 8px; margin: 8px 0 8px -8px; outline: none; cursor: col-resize; touch-action: none; }
 .agent-grip::after {
@@ -172,6 +217,7 @@
 .email-ghost span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .email-drop { position: absolute; inset: 0; z-index: 5; padding: 8px; background: color-mix(in srgb, var(--panel) 82%, transparent); pointer-events: none; animation: tip-in 0.12s var(--ease); }
 .email-drop.is-edge { position: fixed; inset: 8px 8px 8px auto; z-index: 45; width: min(320px, 50vw); border-radius: var(--r-xl); background: var(--panel); box-shadow: var(--shadow-pop); pointer-events: auto; }
+.email-drop.is-corner { inset: auto 16px 16px auto; width: min(400px, 60vw); height: min(420px, calc(100vh - 32px)); }
 .email-drop-hint {
   display: flex;
   flex-direction: column;

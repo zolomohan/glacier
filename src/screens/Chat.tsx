@@ -5,6 +5,7 @@ import { Mark } from '../components/Mark';
 import { ChatHistory } from '../components/ChatHistory';
 import { Composer } from '../components/Composer';
 import { Conversation, isFresh } from '../components/Conversation';
+import { FloatButton } from '../components/AgentPopup';
 import { AgentDrop } from '../components/EmailDrag';
 import { PanelHeader } from '../components/Shell';
 import { ask, newChat, saveChat, unsaveChat, useChat } from '../lib/chat';
@@ -36,7 +37,7 @@ const EXAMPLES: { icon: string; title: string; body: string; prompt: string }[] 
 const EXAMPLES_KEY = 'glacier.examples.hidden';
 
 /**
- * The agent, in the sidebar down the right: a greeting and some places to
+ * The agent, in the sidebar down the right or the popup in the corner: a greeting and some places to
  * start when the chat is empty, the conversation once there is one, and the
  * composer held under both.
  */
@@ -47,6 +48,8 @@ export function Chat({
   onOpenEmail,
   onOpenEmailId,
   onClose,
+  floating,
+  onFloat,
 }: {
   ai: AiInfo | null;
   onAiChanged: () => Promise<void>;
@@ -54,6 +57,9 @@ export function Chat({
   onOpenEmail: (email: EmailRow) => void;
   onOpenEmailId: (id: string) => void;
   onClose: () => void;
+  /** Whether it's the popup in the corner, not the sidebar. */
+  floating: boolean;
+  onFloat: (on: boolean) => void;
 }) {
   const chat = useChat();
   const [listOpen, setListOpen] = useState(false);
@@ -65,6 +71,7 @@ export function Chat({
     <div className="agent" {...DROP}>
       <AgentDrop />
       <PanelHeader
+        still={floating}
         actions={
           <>
             {chat.chatId && (
@@ -83,8 +90,9 @@ export function Chat({
                 <Icon name="square-pen" size={14} strokeWidth={2.2} />
               </button>
             )}
-            <button className="round is-md" onClick={onClose} aria-label="Hide agent" data-tip="Hide agent" data-tip-key="]">
-              <Icon name="x" size={14} strokeWidth={2.2} />
+            <FloatButton floating={floating} onFloat={onFloat} />
+            <button className="round is-md" onClick={onClose} aria-label="Hide agent" data-tip={floating ? 'Shrink' : 'Hide agent'} data-tip-key="]">
+              <Icon name={floating ? 'minus' : 'x'} size={14} strokeWidth={2.2} />
             </button>
           </>
         }

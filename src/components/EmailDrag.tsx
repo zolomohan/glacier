@@ -4,7 +4,7 @@ import { selectionLabel } from '../lib/chat';
 
 /** What's being dragged, under the pointer. With the agent put away, a
  *  place to drop it comes up where the agent would be. */
-export function EmailDrag({ agentShown }: { agentShown: boolean }) {
+export function EmailDrag({ agentShown, floating }: { agentShown: boolean; floating: boolean }) {
   const drag = useDrag();
   if (!drag) return null;
   const folder = drag.carrying.emails.length === 0;
@@ -13,7 +13,7 @@ export function EmailDrag({ agentShown }: { agentShown: boolean }) {
   return (
     <>
       {!agentShown && (
-        <div className="email-drop is-edge" {...DROP}>
+        <div className={`email-drop is-edge ${floating ? 'is-corner' : ''}`} {...DROP}>
           <DropHint over={drag.over} />
         </div>
       )}

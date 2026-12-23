@@ -8,6 +8,7 @@ import { Button } from './components/ui';
 import { Splash } from './components/Splash';
 import { AddAccount, type Adding } from './components/AddAccount';
 import { AgentGrip, useAgentWidth } from './components/AgentGrip';
+import { AgentPopup, useAgentFloating } from './components/AgentPopup';
 import { SidebarControl } from './components/Shell';
 import { EmailDrag } from './components/EmailDrag';
 import { Tooltips } from './components/Tooltips';
@@ -132,7 +133,10 @@ function Main({
     }
   });
   const [agentWidth, setAgentWidth] = useAgentWidth();
-  const agentShown = over ? agentOver : agentOpen;
+  const [floating, setFloating] = useAgentFloating();
+  /** The sidebar has no room to stand, so it slides over the mail. */
+  const sliding = over && !floating;
+  const agentShown = sliding ? agentOver : agentOpen;
   const drawer = useMediaQuery(DRAWER);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
@@ -156,7 +160,7 @@ function Main({
   }, [drawer]);
 
   const keepAgent = (open: boolean) => {
-    if (over) return setAgentOver(open);
+    if (sliding) return setAgentOver(open);
     setAgentOpen(open);
     try {
       localStorage.setItem(AGENT_KEY, open ? 'shown' : 'hidden');
@@ -165,7 +169,18 @@ function Main({
     }
   };
   const hideAgent = () => keepAgent(false);
-  /** Brings the agent's sidebar up, ready to be written to. */
+  /** Moves the agent between the side and the corner, open where it lands. */
+  const floatAgent = (on: boolean) => {
+    setFloating(on);
+    setAgentOver(!on && over);
+    setAgentOpen(true);
+    try {
+      localStorage.setItem(AGENT_KEY, 'shown');
+    } catch {
+      /* this visit only */
+    }
+  };
+  /** Brings the agent up, ready to be written to. */
   const showAgent = () => {
     setDrawerOpen(false);
     keepAgent(true);
@@ -341,7 +356,7 @@ function Main({
         : e.key === '/' ? () => go('search')
         : e.key === '[' ? toggleSidebar
         : e.key === ']' ? () => (agentShown ? hideAgent() : showAgent())
-        : e.key === 'Escape' && over && agentOver ? hideAgent
+        : e.key === 'Escape' && sliding && agentOver ? hideAgent
         : e.key === 'Escape' && drawerOpen ? () => setDrawerOpen(false)
         : null;
       if (!act) return;
@@ -350,7 +365,7 @@ function Main({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [account, adding, settings, drawerOpen, toggleSidebar, over, agentShown]);
+  }, [account, adding, settings, drawerOpen, toggleSidebar, sliding, agentShown]);
 
   /** Hands emails to the chat that's open beside it, or to a new one
    *  when the agent was put away. */
@@ -526,17 +541,19 @@ function Main({
         onOpenEmail={(e) => openPeek(fromRow(e))}
         onOpenEmailId={(id) => void peekId(id)}
         onClose={hideAgent}
+        floating={floating}
+        onFloat={floatAgent}
       />
     </SidebarControl.Provider>
   );
 
   return (
     <SidebarControl.Provider value={{ hidden: drawer || collapsed, show: toggleSidebar }}>
-      <div className={`app ${drawer ? 'is-drawer' : ''} ${sidebarHidden ? 'is-bare' : ''}`}>
+      <div className={`app ${drawer ? 'is-drawer' : ''} ${sidebarHidden ? 'is-bare' : ''} ${floating && !agentShown ? 'has-agent-bubble' : ''}`}>
         {!drawer && !collapsed && sidebar}
         <main className="main">
           <div className="stage">
-            <div className={`panel mail-panel ${agentShown ? '' : 'has-agent-button'}`}>
+            <div className={`panel mail-panel ${agentShown || floating ? '' : 'has-agent-button'}`}>
               {signedOut.map((a) => (
                 <div className="sign-in-bar" role="status" key={a.email}>
                   <Icon name="alert-circle" size={14} strokeWidth={2.2} />
@@ -546,7 +563,7 @@ function Main({
                   </Button>
                 </div>
               ))}
-              {!agentShown && (
+              {!agentShown && !floating && (
                 <button className="round is-md agent-button" onClick={showAgent} aria-label="Show agent" data-tip="Show agent" data-tip-key="]">
                   <Icon name="mouse-pointer-2" size={14} strokeWidth={2.2} />
                 </button>
@@ -570,7 +587,7 @@ function Main({
                 peek={peek}
               />
             </div>
-            {agentShown && !over && (
+            {agentShown && !over && !floating && (
               <>
                 <AgentGrip width={agentWidth} onWidth={setAgentWidth} />
                 <aside className="panel agent-side" aria-label="Agent" style={{ width: agentWidth }}>
@@ -581,7 +598,7 @@ function Main({
           </div>
         </main>
         <AnimatePresence>
-          {over && agentOver && (
+          {sliding && agentOver && (
             <motion.div
               key="agent"
               className="drawer-scrim"
@@ -619,6 +636,11 @@ function Main({
             </motion.div>
           )}
         </AnimatePresence>
+        {floating && (
+          <AgentPopup open={agentShown} onOpen={showAgent}>
+            {agent}
+          </AgentPopup>
+        )}
         <Settings
           section={settings}
           onSection={setSettings}
@@ -633,7 +655,7 @@ function Main({
           onTheme={setTheme}
           onRulesChanged={loadSide}
         />
-        <EmailDrag agentShown={agentShown} />
+        <EmailDrag agentShown={agentShown} floating={floating} />
         <Toasts />
         <Tooltips />
       </div>
