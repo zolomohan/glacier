@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Icon } from './Icon';
 import { Button } from './ui';
 import { ChatMarkdown } from './ChatMarkdown';
@@ -27,14 +27,7 @@ export function Answer({
         ) : p.kind === 'lookup' ? (
           <LookupLine key={i} part={p} onOpenEmail={onOpenEmail} />
         ) : (
-          <div key={i} className={`ask-change is-${p.status}`}>
-            <Icon name={p.status === 'applied' ? 'check' : p.status === 'declined' ? 'x' : 'alert-circle'} size={14} />
-            <span>
-              <strong>{p.status === 'applied' ? 'Done' : p.status === 'declined' ? 'Declined' : 'Couldn’t do it'}</strong>{' '}
-              {p.title}
-              {p.error && <em> · {p.error}</em>}
-            </span>
-          </div>
+          <ChangeRow key={i} part={p} onOpenEmail={onOpenEmail} />
         ),
       )}
       {live && !lastText && (
@@ -105,6 +98,36 @@ function LookupLine({ part, onOpenEmail }: { part: Part & { kind: 'lookup' }; on
   );
 }
 
+const STATUS_ICON = { applied: 'check', declined: 'x', failed: 'alert-circle' };
+
+/** A change once it's been answered: one line, like a lookup, that opens on
+ *  the emails it touched and the words it was given. */
+function ChangeRow({ part, onOpenEmail }: { part: Part & { kind: 'change' }; onOpenEmail?: (email: EmailRow) => void }) {
+  const [open, setOpen] = useState(false);
+  const { said, body, emails, more, status, error } = part;
+  const words = said.map((s) => (typeof s === 'string' ? s : s.name)).join(' ');
+  const opens = !!body || emails.length > 0;
+  return (
+    <div className={`ask-lookup ask-change is-${status}`}>
+      <button className="ask-lookup-line" onClick={() => setOpen((o) => !o)} disabled={!opens} aria-expanded={opens ? open : undefined}>
+        <Icon name={STATUS_ICON[status]} size={13} strokeWidth={2.4} className="ask-change-mark" />
+        <span className="ask-lookup-label" title={words}>
+          {said.map((s, i) => (
+            <Fragment key={i}>
+              {i > 0 && ' '}
+              {typeof s === 'string' ? s : <strong>{s.name}</strong>}
+            </Fragment>
+          ))}
+        </span>
+        {opens && <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />}
+      </button>
+      {error && <p className="ask-change-error">{error}</p>}
+      {open && body && <p className="ask-change-body">{body}</p>}
+      {open && emails.length > 0 && <EmailStack emails={emails} more={more} onOpen={onOpenEmail} />}
+    </div>
+  );
+}
+
 /** Emails as the chat shows them: the sender, the subject, Claude's line. */
 export function EmailStack({
   emails,
@@ -131,7 +154,7 @@ export function EmailStack({
           Show {hidden} more
         </button>
       )}
-      {all && more > 0 && <p className="email-stack-more is-static">and {more.toLocaleString()} more</p>}
+      {hidden === 0 && more > 0 && <p className="email-stack-more is-static">and {more.toLocaleString()} more</p>}
     </div>
   );
 }
@@ -205,6 +228,11 @@ const KINDS: Record<string, { label: string; icon: string; danger?: boolean }> =
   send_reply: { label: 'Reply', icon: 'send' },
   create_smart_folder: { label: 'Smart folder', icon: 'folder-plus' },
   file_emails: { label: 'File', icon: 'folder' },
+  remove_from_folder: { label: 'Unfile', icon: 'folder' },
+  rename_folder: { label: 'Rename folder', icon: 'pencil' },
+  merge_folders: { label: 'Merge folders', icon: 'folder' },
+  set_important_rule: { label: 'Important rule', icon: 'inbox' },
+  remove_important_rule: { label: 'Important rule', icon: 'inbox' },
 };
 
 /**

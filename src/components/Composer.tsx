@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { Icon } from './Icon';
 import { MenuList, Popover } from './Popover';
 import {
-  addToSelection, ask, dropFromSelection, folderLabel, isAutoKey, selectionLabel, setAutoMode, setDraft, stop,
+  addToSelection, ask, dropFromSelection, isAutoKey, selectionLabel, setAutoMode, setDraft, stop,
   takeReturned, toggleAutoMode, useAutoMode, useChat, type Selection,
 } from '../lib/chat';
 import { api, errorText, modelName, when, type AiInfo, type MessageSummary } from '../lib/api';
+import { folderLabel } from '../lib/folders';
 import { toastError } from '../lib/toasts';
 
 const MAX_HEIGHT = 240;

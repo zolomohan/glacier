@@ -245,9 +245,9 @@ async function answer(run: string, messages: unknown[], decisions: Record<string
     say({ kind: 'tool_done', tool, result });
   };
 
-  const decided = Object.entries(decisions)[0];
-  if (decided) {
-    const [id, yes] = decided;
+  const answers = Object.entries(decisions);
+  if (answers.length > 0) {
+    const yes = answers.some(([, applied]) => applied);
     const flights = mine().filter((m) => /flight/i.test(m.subject ?? ''));
     if (yes) {
       flights.forEach((m) => (m.folder = FLIGHTS));
@@ -259,7 +259,7 @@ async function answer(run: string, messages: unknown[], decisions: Record<string
     return {
       messages: [
         ...messages,
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: yes ? '{"filed":2}' : 'Declined by the user.' }] },
+        { role: 'user', content: answers.map(([id, applied]) => ({ type: 'tool_result', tool_use_id: id, content: applied ? '{"done":true}' : 'Declined by the user.' })) },
         { role: 'assistant', content: [{ type: 'text', text }] },
       ],
       pending: [],
@@ -275,15 +275,17 @@ async function answer(run: string, messages: unknown[], decisions: Record<string
     const text = 'I found two flight bookings. I’ll put them in a folder and add new ones as they arrive.';
     await type(text);
     const change = `tool-${crypto.randomUUID()}`;
+    const filing = `tool-${crypto.randomUUID()}`;
     return {
       messages: [
         ...messages,
         { role: 'assistant', content: [{ type: 'tool_use', id: tool, name: 'find_emails', input }] },
         { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool, content: JSON.stringify({ emails, total: emails.length }) }] },
-        { role: 'assistant', content: [{ type: 'text', text }, { type: 'tool_use', id: change, name: 'create_smart_folder', input: {} }] },
+        { role: 'assistant', content: [{ type: 'text', text }, { type: 'tool_use', id: change, name: 'create_smart_folder', input: { name: 'Flights', description: 'A flight booking, boarding pass or schedule change', junk: false } }, { type: 'tool_use', id: filing, name: 'file_emails', input: { ids: emails.map((e) => e.id), folder: 'Flights' } }] },
       ],
       pending: [
-        { id: change, tool: 'create_smart_folder', title: 'Create the folder Flights', body: 'A flight booking, boarding pass or schedule change', emails },
+        { id: change, tool: 'create_smart_folder', title: 'Create the folder Flights', body: 'A flight booking, boarding pass or schedule change', emails: [] },
+        { id: filing, tool: 'file_emails', title: `File ${emails.length} emails into Flights`, body: null, emails },
       ],
     };
   }

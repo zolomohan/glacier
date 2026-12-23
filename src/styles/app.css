@@ -1155,24 +1155,19 @@ kbd {
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.ask-change {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--r-md);
-  font-size: 13px;
-  line-height: 1.4;
-}
-.ask-change svg, .ask-error svg { flex-shrink: 0; margin-top: 2px; }
-.ask-change span, .ask-error span { min-width: 0; overflow-wrap: anywhere; }
-.ask-change strong { font-weight: 600; }
-.ask-change em { font-style: normal; opacity: 0.85; }
-.ask-change.is-applied { background: var(--green-soft); color: var(--green); }
-.ask-change.is-declined { background: var(--surface-inset); color: var(--ink-3); }
-.ask-change.is-failed { background: var(--red-soft); color: var(--red); }
-.ask-change.is-applied span,
-.ask-change.is-failed span { color: var(--ink); }
+/* Said in full, unlike a lookup: what was done matters to its last word. */
+.ask-change .ask-lookup-line { align-items: flex-start; color: var(--ink-2); line-height: 18px; text-align: left; white-space: normal; }
+.ask-change .ask-lookup-line svg { margin-top: 2.5px; }
+.ask-change .ask-lookup-label { overflow: visible; overflow-wrap: anywhere; }
+.ask-change strong { font-weight: var(--weight-medium); color: var(--ink-strong); }
+.ask-change.is-applied .ask-change-mark { color: var(--green); }
+.ask-change.is-declined :is(.ask-lookup-line, strong) { color: var(--ink-3); }
+.ask-change.is-failed .ask-change-mark { color: var(--red); }
+.ask-change-error, .ask-change-body { margin: 2px 0 4px 19px; font-size: var(--text-xs); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ask-change-error { color: var(--red); }
+.ask-change-body { color: var(--ink-2); }
+.ask-error svg { flex-shrink: 0; margin-top: 2px; }
+.ask-error span { min-width: 0; overflow-wrap: anywhere; }
 
 .ask-thinking { display: flex; gap: 4px; padding: 6px 2px; }
 .ask-thinking span {

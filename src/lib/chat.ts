@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from './toasts';
 import { api, errorText, isDesktop, type ChatProgress, type ChatSummary, type EmailRow, type PendingChange } from './api';
+import { changeIds, changeLine, isWriteTool, type ChangeLine, type ChangeStatus } from './changes';
+import { folderLabel } from './folders';
 
 /**
  * The conversation with Claude, the way Flow's Ask keeps it. It lives here
@@ -33,20 +35,6 @@ export interface Selection {
   folders: string[];
 }
 
-const WRITE_TOOLS = new Set([
-  'archive_emails',
-  'trash_emails',
-  'mark_read',
-  'star_emails',
-  'move_emails',
-  'always_treat_sender',
-  'block_sender',
-  'send_reply',
-  'create_smart_folder',
-  'file_emails',
-]);
-export const isWriteTool = (tool: string) => WRITE_TOOLS.has(tool);
-
 export interface Lookup {
   tool: string;
   input?: unknown;
@@ -59,11 +47,14 @@ export interface Lookup {
   file?: string;
 }
 
-export interface Change {
+export interface Change extends ChangeLine {
   tool: string;
-  title: string;
-  status: 'applied' | 'declined' | 'failed';
+  status: ChangeStatus;
   error?: string;
+  /** The emails it touched that this chat has looked up. */
+  emails: EmailRow[];
+  /** How many more it touched. */
+  more: number;
 }
 
 export type Part =
@@ -99,10 +90,6 @@ interface State {
 }
 
 type LookupPart = Part & { kind: 'lookup' };
-
-/** What each change was called on its card, so a declined one still reads
- *  as what it was. */
-const titles = new Map<string, string>();
 
 // ------------------------------------------------------------- auto mode
 //
@@ -244,7 +231,6 @@ async function send(messages: unknown[], fallback: unknown[], asking: string | n
     return;
   }
   if (state.run !== run) return;
-  for (const p of reply.pending) titles.set(p.id, p.title);
   set({
     messages: reply.messages,
     live: null,
@@ -380,7 +366,6 @@ export async function openChat(id: string) {
       remember(null);
       return void refreshChats();
     }
-    for (const p of chat.pending) titles.set(p.id, p.title);
     // A question the app quit before answering goes back in the composer.
     let messages = chat.messages as { role: string; content: unknown }[];
     let returned: string | null = null;
@@ -457,9 +442,6 @@ export function dropFromSelection(what: 'emails' | { folder: string }) {
   else folders = folders.filter((f) => f !== what.folder);
   set({ selection: emails.length + folders.length > 0 ? { emails, folders } : null });
 }
-
-/** A folder's name, its parents first: Receipts › Uber. */
-export const folderLabel = (name: string) => name.split('/').join(' › ');
 
 /** One line for a selection of one kind. */
 export function selectionLabel({ emails, folders }: Selection): string {
@@ -583,6 +565,7 @@ type Result = { error?: string; declined?: boolean; value?: unknown };
 export function turns(messages: unknown[]): Turn[] {
   const out: Turn[] = [];
   const results = new Map<string, Result>();
+  const seen = new Map<string, EmailRow>();
   for (const m of messages as Message[]) {
     if (m.role !== 'user' || typeof m.content === 'string') continue;
     for (const b of m.content) {
@@ -593,7 +576,9 @@ export function turns(messages: unknown[]): Turn[] {
       else if (content.startsWith('Declined by the user')) results.set(id, { declined: true });
       else {
         try {
-          results.set(id, { value: JSON.parse(content) });
+          const value = JSON.parse(content);
+          results.set(id, { value });
+          for (const e of searchResult(value).emails ?? []) seen.set(e.id, e);
         } catch {
           results.set(id, {});
         }
@@ -633,12 +618,17 @@ export function turns(messages: unknown[]): Turn[] {
         const r = results.get(String(b.id));
         if (isWriteTool(tool)) {
           if (!r) continue;
+          const ids = changeIds(b.input);
+          const emails = ids.flatMap((id) => seen.get(id) ?? []);
+          const status = r.declined ? 'declined' : r.error ? 'failed' : 'applied';
           turn.answer.push({
             kind: 'change',
             tool,
-            title: titles.get(String(b.id)) ?? changeName(tool),
-            status: r.declined ? 'declined' : r.error ? 'failed' : 'applied',
+            status,
             error: r.error,
+            ...changeLine(tool, b.input, status, emails[0]),
+            emails,
+            more: ids.length - emails.length,
           });
         } else {
           turn.answer.push({
@@ -654,20 +644,4 @@ export function turns(messages: unknown[]): Turn[] {
     }
   }
   return out;
-}
-
-function changeName(tool: string): string {
-  switch (tool) {
-    case 'archive_emails': return 'Archive emails';
-    case 'trash_emails': return 'Move emails to Trash';
-    case 'mark_read': return 'Mark emails read';
-    case 'star_emails': return 'Star emails';
-    case 'move_emails': return 'Move emails';
-    case 'always_treat_sender': return 'Set a rule for a sender';
-    case 'block_sender': return 'Block a sender';
-    case 'send_reply': return 'Send a reply';
-    case 'create_smart_folder': return 'Create a smart folder';
-    case 'file_emails': return 'File emails';
-    default: return tool;
-  }
 }
