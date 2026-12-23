@@ -811,6 +811,10 @@ impl Db {
     /// Transactions, wherever it nests, is read there. Bank security mail (a
     /// changed PIN) can be filed there too and still shows, and so does the
     /// mail of a folder hidden from the sidebar, which has no other screen.
+    ///
+    /// Only until filing has checked an email (`txn_at`). That takes payments
+    /// out of the inbox itself, so one that is in the inbox after it is there
+    /// because the user put it back.
     fn not_transactions(&self, account_id: i64) -> Result<String> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM folders
@@ -825,7 +829,7 @@ impl Db {
         let mut out = String::new();
         for id in ids {
             out.push_str(&format!(
-                " AND (COALESCE(m.ai_kind, '') = 'security' OR NOT COALESCE({}, 0))",
+                " AND (m.txn_at IS NOT NULL OR COALESCE(m.ai_kind, '') = 'security' OR NOT COALESCE({}, 0))",
                 self.in_folder(account_id, id)?
             ));
         }
@@ -2786,6 +2790,10 @@ mod tests {
         assert_eq!(db.list_messages(account, View::Important, None, false, 10, 0).unwrap().len(), 2);
         assert_eq!(db.view_count(account, View::Folder(tx)).unwrap(), 2);
         assert_eq!(db.list_messages(account, View::Important, Some("upi@"), false, 10, 0).unwrap().len(), 1);
+
+        // Checked, and still in the inbox: the user wants it in Important.
+        db.set_txn_checked(account, "msg-upi@bank.example-2").unwrap();
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
     }
 
     #[test]
