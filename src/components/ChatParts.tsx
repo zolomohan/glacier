@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { Button } from './ui';
 import { ChatMarkdown } from './ChatMarkdown';
 import type { Part } from '../lib/chat';
-import { logoFor, logoSettled, useLogoKey } from '../lib/logos';
+import { isDarkLogo, logoFor, logoSettled, useDark, useLogoKey } from '../lib/logos';
 import { CATEGORY_LABEL, when, type EmailRow, type PendingChange } from '../lib/api';
 
 /* The pieces of the chat: an answer as it streams, the lookups behind it
@@ -186,7 +186,7 @@ function EmailMini({ email, onOpen }: { email: EmailRow; onOpen?: (email: EmailR
 /** A sender's logo, or their initial on a colour picked from their name, the same each time. */
 export function Avatar({ name, email, size = 32 }: { name: string; email?: string; size?: number }) {
   const [settled, setSettled] = useState<{ url: string; loaded: boolean } | null>(null);
-  const url = logoFor(email, useLogoKey());
+  const url = logoFor(email, useLogoKey(), useDark());
   const now = settled?.url === url ? settled : null;
   const letter = name.replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?';
   let hash = 0;
@@ -194,7 +194,7 @@ export function Avatar({ name, email, size = 32 }: { name: string; email?: strin
   const hue = Math.abs(hash) % 360;
   return (
     <span
-      className={`avatar ${now?.loaded ? 'is-logo' : ''}`}
+      className={`avatar ${now?.loaded ? 'is-logo' : ''} ${url && isDarkLogo(url) ? 'is-dark' : ''}`}
       style={{ width: size, height: size, fontSize: size * 0.42, background: `hsl(${hue} 42% 88%)`, color: `hsl(${hue} 45% 28%)` }}
       aria-hidden
     >

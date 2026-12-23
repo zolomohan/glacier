@@ -59,6 +59,15 @@ function watch(changed: () => void) {
 /** The Logo.dev key in use, or null while there's none. */
 export const useLogoKey = () => useSyncExternalStore(watch, () => key);
 
+function watchTheme(changed: () => void) {
+  const seen = new MutationObserver(changed);
+  seen.observe(document.documentElement, { attributeFilter: ['data-theme'] });
+  return () => seen.disconnect();
+}
+
+/** Whether the app is in its dark theme, for logos drawn to suit it. */
+export const useDark = () => useSyncExternalStore(watchTheme, () => document.documentElement.dataset.theme === 'dark');
+
 /** Mail providers, where the domain says nothing about who is writing. */
 const MAILBOXES =
   /^(gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|rocketmail|icloud|me|mac|aol|proton|protonmail|pm|gmx|zoho|zohomail|fastmail|hey|rediffmail|yandex|mail|tutanota|tuta|qq|163|126)\.(com?|net|org|me|fm|in|de|fr|ru|uk|ca|es|it|at|ch|eu|io|co\.[a-z]{2}|com\.[a-z]{2})$/;
@@ -75,27 +84,37 @@ export function brandDomain(email: string): string | null {
   return MAILBOXES.test(brand) ? null : brand;
 }
 
-const address = (domain: string, token: string) =>
-  `https://img.logo.dev/${domain}?token=${encodeURIComponent(token)}&size=64&retina=true&format=png&fallback=404`;
+/** For dark, Logo.dev lightens a see-through logo that would be lost on it. */
+const address = (domain: string, token: string, dark = false) =>
+  `https://img.logo.dev/${domain}?token=${encodeURIComponent(token)}&size=64&retina=true&format=png&fallback=404${dark ? '&theme=dark' : ''}`;
 
-/** Where a sender's logo is, or null when they're shown by their initial. */
-export function logoFor(email: string | undefined, token: string | null): string | null {
+export const isDarkLogo = (url: string) => new URL(url).searchParams.get('theme') === 'dark';
+
+const waiting = (id: string) => (missing.get(id)?.until ?? 0) > Date.now();
+const darkId = (domain: string) => `${domain} dark`;
+
+/**
+ * Where a sender's logo is, or null when they're shown by their initial. A
+ * logo that won't load for dark is shown as it is in light.
+ */
+export function logoFor(email: string | undefined, token: string | null, dark: boolean): string | null {
   const domain = token && email ? brandDomain(email) : null;
-  if (!domain || (missing.get(domain)?.until ?? 0) > Date.now()) return null;
-  return address(domain, token!);
+  if (!domain || waiting(domain)) return null;
+  return address(domain, token!, dark && !waiting(darkId(domain)));
 }
 
 /** A logo loaded, or didn't. */
 export function logoSettled(url: string, loaded: boolean) {
   const domain = new URL(url).pathname.slice(1);
+  const id = isDarkLogo(url) ? darkId(domain) : domain;
   if (loaded) {
-    if (missing.delete(domain)) saveMissing();
+    if (missing.delete(id)) saveMissing();
     return;
   }
   // Offline says nothing about the logo.
   if (!navigator.onLine) return;
-  const times = (missing.get(domain)?.times ?? 0) + 1;
-  missing.set(domain, { times, until: Date.now() + (times > 1 ? LONG_WAIT : FIRST_WAIT) });
+  const times = (missing.get(id)?.times ?? 0) + 1;
+  missing.set(id, { times, until: Date.now() + (times > 1 ? LONG_WAIT : FIRST_WAIT) });
   saveMissing();
 }
 
