@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { AccountPicture } from '../components/Avatar';
 import { Icon } from '../components/Icon';
+import { FolderPath } from '../components/FolderPath';
 import { Button, Confirm, Segmented, TextInput } from '../components/ui';
-import { api, errorText, JUNK_PREFIX, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type SmartRule } from '../lib/api';
+import { api, errorText, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type SmartRule } from '../lib/api';
 import { toast, toastError } from '../lib/toasts';
 
 export type Section = 'claude' | 'folders' | 'account' | 'appearance';
@@ -127,9 +128,7 @@ export function Settings({
                         ]}
                       />
                     }
-                  >
-                    How pgeon looks on this Mac
-                  </Row>
+                  />
                 </Group>
               )}
             </div>
@@ -223,12 +222,12 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
           >
             {tested ??
               (ai
-                ? `Only senders, subjects and previews go to Claude for sorting; it reads a whole email only when you ask about it in the chat. ${ai.triagedRecently.toLocaleString()} emails sorted in the last 30 days. Usage is billed to the Anthropic Console account you connect.`
+                ? 'Only senders, subjects and previews are sent for sorting'
                 : 'Looking for a sign-in or a key…')}
           </Row>
       </Group>
 
-      <Group title="Model" hint="Sorting runs at low effort; the chat thinks harder.">
+      <Group title="Model">
         {ai && (
           <Row
             title="Claude model"
@@ -244,9 +243,7 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
                 options={ai.models.map((m) => ({ value: m, label: modelName(m) }))}
               />
             }
-          >
-            Answers you in the chat and sorts new mail
-          </Row>
+          />
         )}
           <Row
             title="Sort older mail"
@@ -269,27 +266,20 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
                 {busy === 'sort' ? 'Sorting…' : 'Sort last 30 days'}
               </Button>
             }
-          >
-            New mail is sorted as it arrives. This sorts anything in the last 30 days Claude hasn't seen yet.
-          </Row>
+          />
       </Group>
 
-      <Group title="Sign in with Anthropic" hint="Recommended · no key stored in pgeon">
+      <Group title="Sign in with Anthropic" hint="Recommended. Usage is billed to your Anthropic account">
           <div className="data-row">
             <div>
               <strong>
                 {ai?.antSignedIn
                   ? 'Signed in'
                   : ai?.antPath
-                    ? 'The Anthropic CLI is installed, but not signed in'
+                    ? 'Not signed in'
                     : "The Anthropic CLI isn't installed"}
               </strong>
-              <p>
-                {ai?.antSignedIn
-                  ? 'pgeon asks ant for a short-lived token each time. When the sign-in runs out, run ant auth login again.'
-                  : ai?.antProblem ??
-                    "pgeon can use the sign-in of Anthropic's own command-line tool, so you approve access in your browser instead of pasting a key."}
-              </p>
+              {!ai?.antSignedIn && ai?.antProblem && <p>{ai.antProblem}</p>}
               {!ai?.antSignedIn && (
                 <ol className="ai-howto">
                   {!ai?.antPath && (
@@ -298,9 +288,9 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
                     </li>
                   )}
                   <li>
-                    Then: <code>ant auth login</code>, and approve in the browser tab that opens
+                    Then: <code>ant auth login</code>, and approve in your browser
                   </li>
-                  <li>Come back here and choose Check again</li>
+                  <li>Choose Check again above</li>
                 </ol>
               )}
             </div>
@@ -328,13 +318,13 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
                 </Button>
               }
             >
-              {ai.antSignedIn ? 'Your sign-in is used first; the key is the fallback when it runs out.' : 'pgeon talks to Claude with this key.'}
+              {ai.antSignedIn ? 'Used if your sign-in runs out' : null}
             </Row>
           ) : (
             <div className="data-row ai-key-row">
               <div>
                 <strong>Paste a key</strong>
-                <p>Create one at platform.claude.com under API keys. It never leaves this Mac except to talk to Anthropic.</p>
+                <p>Make one at platform.claude.com</p>
               </div>
               <form
                 className="ai-key-form"
@@ -377,7 +367,7 @@ function FoldersPanel({ onChanged }: { onChanged: () => void }) {
   const stop = async (r: SmartRule) => {
     try {
       await api.deleteSmartRule(r.folderId);
-      toast(`Claude won't file new mail into ${r.name} any more`);
+      toast(`Claude won't file new mail into ${r.name.slice(r.name.lastIndexOf('/') + 1)} any more`);
       await load();
       onChanged();
     } catch (e) {
@@ -385,8 +375,8 @@ function FoldersPanel({ onChanged }: { onChanged: () => void }) {
     }
   };
   const groups = [
-    { title: 'Folders', hint: 'New mail that fits is filed here as it arrives.', rules: rules?.filter((r) => !r.isJunk) ?? [] },
-    { title: 'Junk', hint: 'Mail that fits never reaches your inbox.', rules: rules?.filter((r) => r.isJunk) ?? [] },
+    { title: 'Folders', hint: 'Filled as mail arrives', rules: rules?.filter((r) => !r.isJunk) ?? [] },
+    { title: 'Junk', hint: 'Skips your inbox', rules: rules?.filter((r) => r.isJunk) ?? [] },
   ];
   return (
     <>
@@ -395,18 +385,14 @@ function FoldersPanel({ onChanged }: { onChanged: () => void }) {
             {rules !== null && g.rules.length === 0 && (
               <Row title="None yet">
                 {g.title === 'Junk'
-                  ? 'Open an email you never want to see again and choose Discard emails like this.'
-                  : 'Ask Claude in the chat: “make a folder for all my flights”.'}
+                  ? 'Open an email and choose Discard emails like this'
+                  : 'Ask Claude: “make a folder for my flights”'}
               </Row>
             )}
             {g.rules.map((r) => (
               <Row
                 key={r.id}
-                title={
-                  <>
-                    <Icon name={r.isJunk ? 'ban' : 'folder'} size={14} /> {r.isJunk ? r.name.slice(JUNK_PREFIX.length) : r.name}
-                  </>
-                }
+                title={<FolderPath name={r.name} />}
                 action={
                   <Button tone="ghost" onClick={() => stop(r)}>
                     Stop filing

@@ -241,7 +241,7 @@ export function PendingCard({
         <div className={change.tool === 'send_reply' ? 'apc-letter' : 'apc-rule'}>
           {change.tool === 'create_smart_folder' && (
             <span className="apc-rule-label">
-              <Icon name="sparkles" size={12} /> Claude files new mail here when it is
+              <Icon name="sparkles" size={12} /> What goes in it
             </span>
           )}
           <p>{change.body}</p>

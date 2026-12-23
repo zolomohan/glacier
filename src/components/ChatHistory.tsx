@@ -106,7 +106,7 @@ export function ChatHistory({
           if (id) await deleteChat(id);
         }}
       >
-        The conversation goes for good. Anything it changed in your mail stays as it is.
+        This can't be undone. Your mail isn't affected.
       </Confirm>
     </>
   );
