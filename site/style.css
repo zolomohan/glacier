@@ -26,7 +26,7 @@ body {
 h1, h2, h3, h4, p, ul, dl, dd, pre { margin: 0; }
 h1, h2, h3, h4, dt { color: var(--ink-strong); font-weight: 560; text-wrap: balance; }
 h1, h2 { font-family: 'Mona Sans', var(--font); font-stretch: 112%; font-weight: 620; }
-h1 { font-size: clamp(44px, 6.1vw, 90px); line-height: 0.98; letter-spacing: -0.038em; }
+h1 { font-size: clamp(35px, 6vw, 88px); line-height: 0.98; letter-spacing: -0.038em; }
 h2 { font-size: clamp(30px, 3.5vw, 46px); line-height: 1.06; letter-spacing: -0.035em; }
 h3 { font-size: 19px; line-height: 1.3; }
 h4, dt { font-size: 17px; line-height: 1.4; }
@@ -60,20 +60,17 @@ pre code { overflow-wrap: normal; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink-strong); text-decoration: none; }
 .brand svg { width: 20px; height: 30px; fill: currentColor; }
 .brand span { font: 400 16px/1 'Michroma', var(--font); letter-spacing: 0; transform: translateY(-1px); }
-.top nav { display: flex; gap: 4px; margin-left: auto; }
-.top nav a { padding: 8px 12px; border-radius: var(--r-full); color: var(--ink-2); font-size: 15px; font-weight: 500; text-decoration: none; }
-.top nav a:hover { color: var(--ink-strong); background: var(--row-hover); }
-.theme { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: var(--r-full); background: var(--surface); }
+.theme { display: flex; margin-left: auto; padding: 3px; border: 1px solid var(--line); border-radius: var(--r-full); background: var(--surface); }
 .theme button { display: grid; place-items: center; width: 38px; height: 34px; padding: 0; border: 0; border-radius: var(--r-full); background: none; color: var(--ink-2); cursor: pointer; }
 .theme button:hover { color: var(--ink-strong); }
 .theme button[aria-pressed='true'] { background: var(--raised-active); color: var(--ink-strong); }
 .theme svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ------------------------------------------------------------- hero */
-.hero-top { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center; gap: 32px; padding-block: 36px 84px; }
-.hero-text { position: relative; z-index: 1; }
-.hero-text p { max-width: 29em; margin-top: 30px; font-size: 20px; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+.hero-top { display: grid; justify-items: center; text-align: center; padding-block: 0 72px; }
+.hero-text { position: relative; z-index: 1; display: grid; justify-items: center; margin-top: 20px; }
+.hero-text p { max-width: 33em; text-wrap: balance; margin-top: 22px; font-size: 20px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; }
 .button {
   display: inline-flex;
   align-items: center;
@@ -92,9 +89,10 @@ pre code { overflow-wrap: normal; }
 .button.is-main { border-color: transparent; background: var(--accent); color: var(--on-accent); }
 .button.is-main:hover { background: color-mix(in lch, var(--accent) 88%, white); }
 
-.art { overflow: visible; width: 100%; fill: none; stroke: var(--ink-3); }
+.art { overflow: visible; width: clamp(260px, 45svh, min(76vw, 520px)); fill: none; stroke: var(--ink-3); }
 .art > * { vector-effect: non-scaling-stroke; stroke-width: 1; }
 .art .rules { stroke: var(--line); }
+.hero-text::before { content: ''; position: absolute; z-index: -1; inset: -10px -30vw -72px; background: linear-gradient(transparent, var(--bg) 34%); }
 .art .glow { fill: url(#glow); stroke: none; }
 /* The icon's own two gradients, one for each theme. */
 .art .bird { stroke: none; fill: url(#body); filter: drop-shadow(0 26px 30px lch(20 30 288 / 0.28)); }
@@ -208,7 +206,6 @@ footer p { margin-right: auto; }
   .agent .split { padding-left: 0; }
   .agent .say { order: -1; }
   .agent .shot { width: min(100%, 430px); margin-inline: auto; }
-  .hero-top { gap: 24px; }
   .map { grid-template-columns: minmax(0, 1fr); }
   .wires { display: none; }
   .ends { grid-template-rows: none; gap: 8px; margin: 0 0 0 40px; padding-top: 28px; border-left: 1.5px dotted #fff; }
@@ -223,11 +220,7 @@ footer p { margin-right: auto; }
 }
 @media (max-width: 700px) {
   .wrap { width: calc(100% - 40px); }
-  .top nav { display: none; }
-  .theme { margin-left: auto; }
-  .hero-top { grid-template-columns: minmax(0, 1fr); padding-block: 4px 44px; }
-  .art { order: -1; width: 86%; margin-inline: auto; }
-  .art path.rules { display: none; }
+  .hero-top { padding-bottom: 44px; }
   .hero-text p { font-size: 17px; }
   .mac i { margin-inline: -8px; }
   .stage { min-height: 0; margin-top: 40px; }
