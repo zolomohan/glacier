@@ -147,6 +147,31 @@ export interface AiInfo {
   triagedRecently: number;
 }
 
+/** What pgeon used Claude for. */
+export type UsageFeature = 'chat' | 'sorting' | 'folders' | 'subjects';
+
+/** One day's use of one model for one feature. */
+export interface UsageRow {
+  /** The local day, as 2026-12-23. */
+  day: string;
+  feature: UsageFeature;
+  model: string;
+  requests: number;
+  /** All of the prompt; `cached` is the part of it read back from the cache. */
+  input: number;
+  cached: number;
+  output: number;
+  /** Dollars at list prices, leaving out `unpriced` requests. */
+  cost: number;
+  unpriced: number;
+}
+
+export interface UsageReport {
+  rows: UsageRow[];
+  /** When the first request was counted, or null if none has been. */
+  since: number | null;
+}
+
 export interface SyncReport {
   messages_seen: number;
   triaged: number;
@@ -281,6 +306,8 @@ export const api = {
   aiTest: () => invoke<string>('ai_test'),
   setAiModel: (model: string) => invoke<void>('set_ai_model', { model }),
   triageRecent: (days: number) => invoke<{ triaged: number; promotions: number }>('triage_recent', { days }),
+  /** The last `days` days, today included. */
+  aiUsage: (days: number) => invoke<UsageReport>('ai_usage', { days }),
   logoKey: () => invoke<string | null>('logo_key'),
   /** Null forgets it. */
   setLogoKey: (key: string | null) => invoke<void>('set_logo_key', { key }),

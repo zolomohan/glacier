@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::ai::{self, Credential};
+use crate::usage::Meter;
 use crate::gmail::JUNK_PREFIX;
 
 /// Messages per request.
@@ -236,11 +237,12 @@ pub fn parse_response(resp: &Value, asked: &[FilingInput]) -> Result<Vec<Filing>
 async fn file_batch(
     client: &reqwest::Client,
     cred: &Credential,
+    meter: &Meter,
     model: &str,
     inputs: &[FilingInput],
     existing: &[String],
 ) -> Result<Vec<Filing>, String> {
-    let v = ai::send_message(client, cred, &request_body(model, inputs, existing)).await?;
+    let v = ai::send_message(client, cred, &request_body(model, inputs, existing), meter).await?;
     parse_response(&v, inputs)
 }
 
@@ -250,6 +252,7 @@ async fn file_batch(
 /// tried again next sync; fails outright only when nothing got through.
 pub async fn file(
     cred: &Credential,
+    meter: &Meter,
     model: &str,
     inputs: Vec<FilingInput>,
     existing: &[String],
@@ -262,7 +265,7 @@ pub async fn file(
     let results: Vec<Result<Vec<Filing>, String>> = stream::iter(batches)
         .map(|batch| {
             let client = &client;
-            async move { file_batch(client, cred, model, &batch, existing).await }
+            async move { file_batch(client, cred, meter, model, &batch, existing).await }
         })
         .buffer_unordered(CONCURRENCY)
         .collect()

@@ -16,6 +16,7 @@ use crate::mail::MailClient;
 use crate::model::{GatekeeperMode, Placement, Reason, SenderStatus};
 use crate::triage::{self, Category, Example, RuleHint, TriageInput};
 use crate::trust;
+use crate::usage::{Feature, Meter};
 
 /// How far back triage reaches. Older inbox mail stays untriaged, which the
 /// Important view shows, until the user asks for a longer backfill.
@@ -809,6 +810,10 @@ impl SyncEngine {
         }
     }
 
+    fn meter(&self, feature: Feature) -> Meter {
+        Meter::new(self.db.clone(), feature)
+    }
+
     /// Puts subjects simply for mail triage never wrote one for: mail sorted
     /// before the list showed them, and mail the user's own rules settled.
     async fn simplify_subjects(&self, since: i64, limit: i64) -> Result<()> {
@@ -820,7 +825,7 @@ impl SyncEngine {
             let model = db.ai_model()?.unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
             (db.without_simple_subject(self.account_id, since, limit)?, model)
         };
-        let subjects = crate::subjects::simplify(&cred, &model, inputs)
+        let subjects = crate::subjects::simplify(&cred, &self.meter(Feature::Subjects), &model, inputs)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
         let db = self.db.lock().unwrap();
@@ -878,7 +883,7 @@ impl SyncEngine {
         }
         let needs_folder: std::collections::HashSet<String> =
             inputs.iter().filter(|i| i.needs_folder).map(|i| i.id.clone()).collect();
-        let filings = crate::filing::file(&cred, &model, inputs, &existing)
+        let filings = crate::filing::file(&cred, &self.meter(Feature::Folders), &model, inputs, &existing)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
         if self.dry_run {
@@ -1012,7 +1017,7 @@ impl SyncEngine {
             .filter(|i| i.in_conversation || i.user_sent_to)
             .map(|i| i.id.clone())
             .collect();
-        let verdicts = triage::triage(&cred, &model, inputs, &examples, &hints, &prefs, &priorities)
+        let verdicts = triage::triage(&cred, &self.meter(Feature::Sorting), &model, inputs, &examples, &hints, &prefs, &priorities)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
 

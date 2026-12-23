@@ -20,12 +20,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::usage::Meter;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 pub const API: &str = "https://api.anthropic.com";
 pub const API_VERSION: &str = "2026-10-21";
-/// What triage runs on until the user picks something else in Settings.
-pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+/// What pgeon runs on until the user picks something else in Settings.
+pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// The models Settings offers, best first.
 pub const MODELS: &[&str] = &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 /// Sent with a CLI sign-in's token, which is OAuth rather than a key.
@@ -259,10 +261,10 @@ pub async fn api_error(resp: reqwest::Response) -> String {
     }
 }
 
-/// Sends a Messages request and hands back the response. Server-side
+/// Sends a Messages request, counts what it used, and hands back the response. Server-side
 /// fallbacks are a beta; if this account can't have them, the request goes
 /// again without rather than not at all.
-pub async fn send_message(client: &reqwest::Client, cred: &Credential, body: &Value) -> Result<Value> {
+pub async fn send_message(client: &reqwest::Client, cred: &Credential, body: &Value, meter: &Meter) -> Result<Value> {
     let post = |body: &Value, betas: &[&str]| {
         request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
             .json(body)
@@ -286,7 +288,9 @@ pub async fn send_message(client: &reqwest::Client, cred: &Credential, body: &Va
     if !resp.status().is_success() {
         return Err(api_error(resp).await);
     }
-    resp.json().await.map_err(|e| e.to_string())
+    let answer: Value = resp.json().await.map_err(|e| e.to_string())?;
+    meter.record(&answer);
+    Ok(answer)
 }
 
 pub fn client(timeout: Duration) -> Result<reqwest::Client> {

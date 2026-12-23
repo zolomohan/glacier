@@ -43,6 +43,25 @@
 .data-row .input { height: 30px; padding: 0 10px; border: none; border-radius: var(--r-md); background: var(--field); font-size: var(--text-sm); box-shadow: none; }
 .data-row .input:focus { box-shadow: var(--ring); }
 
+.usage-period { display: flex; margin-bottom: 16px; }
+.usage-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 32px; padding: 16px; }
+.usage-summary > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.usage-summary span, .usage-summary small { font-size: var(--text-xs); line-height: 16px; color: var(--ink-2); }
+.usage-summary strong { font-size: var(--text-lg); line-height: 28px; font-weight: var(--weight-medium); color: var(--ink-strong); }
+.usage-cost { font-size: var(--text-sm); color: var(--ink-strong); }
+.usage-chart { padding: 24px 16px 12px 64px; }
+.usage-plot { position: relative; height: 150px; }
+.usage-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--menu-sep); }
+.usage-line span { position: absolute; right: calc(100% + 8px); top: -8px; font-size: var(--text-2xs); line-height: 16px; color: var(--ink-2); }
+.usage-bars { position: absolute; inset: 0; display: flex; }
+.usage-bars button { flex: 1; display: flex; align-items: flex-end; justify-content: center; min-width: 0; padding: 0 1px; outline: none; cursor: default; }
+.usage-bars i { width: 100%; max-width: 24px; border-radius: min(4px, 30%) min(4px, 30%) 0 0; background: var(--accent); }
+.usage-bars:hover i, .usage-bars:focus-within i { opacity: 0.45; }
+.usage-bars button:hover i, .usage-bars button:focus-visible i { opacity: 1; }
+.usage-tip { position: absolute; bottom: calc(100% + 4px); z-index: 1; display: flex; flex-direction: column; padding: 8px 10px; border-radius: var(--r-md); background: var(--menu); box-shadow: var(--shadow-pop), 0 0 0 var(--hairline) var(--menu-line); font-size: var(--text-xs); line-height: 16px; color: var(--ink-2); white-space: nowrap; transform: translateX(-50%); pointer-events: none; }
+.usage-tip strong { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--ink-strong); }
+.usage-days { display: flex; justify-content: space-between; margin-top: 8px; font-size: var(--text-2xs); color: var(--ink-2); }
+
 .settings-add { display: flex; gap: var(--s-3); padding: 0 16px; }
 
 @media (max-width: 760px) {
@@ -53,5 +72,6 @@
   .settings-nav h2, .settings-search { display: none; }
   .settings-main { padding: 24px 12px; }
   .data-row { flex-wrap: wrap; }
+  .usage-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-nav button { white-space: nowrap; }
 }

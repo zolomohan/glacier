@@ -1,5 +1,5 @@
 import {
-  AlertCircle, Archive, ArchiveRestore, ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, AtSign, Ban, Bell, Bookmark, Check,
+  AlertCircle, Archive, ArchiveRestore, ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, AtSign, Ban, Bell, Bookmark, ChartColumn, Check,
   CheckCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleDashed, Clapperboard,
   Clock3, Cloud, CornerUpLeft, Eye, EyeOff, FileText, Flag, Folder, FolderOpen, FolderPlus, History, Inbox, Info, KeyRound,
   LogOut, Mail, MailOpen, Maximize2, Megaphone, MessagesSquare, Minus, Moon, MoreHorizontal,
@@ -25,6 +25,7 @@ export const ICONS: Record<string, LucideIcon> = {
   ban: Ban,
   bell: Bell,
   bookmark: Bookmark,
+  'chart-column': ChartColumn,
   check: Check,
   'check-check': CheckCheck,
   'chevron-down': ChevronDown,

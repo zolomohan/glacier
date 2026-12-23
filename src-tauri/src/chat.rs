@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::ai::{self, Credential};
 use crate::commands::{self, AppState};
 use crate::db::{AccountRow, Db};
+use crate::usage::{Feature, Meter};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -1523,12 +1524,12 @@ pub async fn ask(
         _ => return Err("Ask a question first.".into()),
     };
     let cred = ai::credential_async().await?;
-    let (scope, model) = {
+    let (scope, model, meter) = {
         let state = app.state::<AppState>();
         let session = state.session().await.map_err(|e| format!("{e:#}"))?;
         let db = state.db.lock().unwrap();
         let model = db.ai_model().ok().flatten().unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
-        (Scope { together, ..Scope::all(&db, session.account_id)? }, model)
+        (Scope { together, ..Scope::all(&db, session.account_id)? }, model, Meter::new(state.db.clone(), Feature::Chat))
     };
     let client = ai::client(Duration::from_secs(10 * 60))?;
     let system = system_prompt(&scope);
@@ -1569,7 +1570,7 @@ pub async fn ask(
                 body["tool_choice"] = json!({ "type": "none" });
             }
             let _ = app.emit("chat-progress", Progress::new(&run, "step"));
-            let reply = stream_message(&client, &cred, &body, &app, &run).await?;
+            let reply = stream_message(&client, &cred, &body, &app, &run, &meter).await?;
 
             match reply.stop_reason.as_deref() {
                 Some("refusal") => {
@@ -1644,6 +1645,8 @@ struct SseMessage {
     blocks: Vec<Value>,
     partial: Vec<String>,
     stop_reason: Option<String>,
+    model: Value,
+    usage: Value,
 }
 
 impl SseMessage {
@@ -1670,6 +1673,9 @@ impl SseMessage {
             "content_block_start" => {
                 self.slot(i);
                 self.blocks[i] = v["content_block"].clone();
+                if v["content_block"]["type"] == "fallback" {
+                    self.model = v["content_block"]["to"]["model"].clone();
+                }
                 if v["content_block"]["type"] == "tool_use" {
                     return Ok(Fed::ToolStarted(i));
                 }
@@ -1708,7 +1714,12 @@ impl SseMessage {
                     return Ok(Fed::ToolFinished(i));
                 }
             }
+            "message_start" => {
+                self.model = v["message"]["model"].clone();
+                self.count(&v["message"]["usage"]);
+            }
             "message_delta" => {
+                self.count(&v["usage"]);
                 if let Some(r) = v["delta"]["stop_reason"].as_str() {
                     self.stop_reason = Some(r.into());
                 }
@@ -1723,6 +1734,22 @@ impl SseMessage {
             _ => {}
         }
         Ok(Fed::Nothing)
+    }
+
+    /// Later figures are running totals, and stand in for the earlier ones.
+    fn count(&mut self, usage: &Value) {
+        let Some(new) = usage.as_object() else { return };
+        if !self.usage.is_object() {
+            self.usage = json!({});
+        }
+        for (field, n) in new.iter().filter(|(_, n)| !n.is_null()) {
+            self.usage[field.as_str()] = n.clone();
+        }
+    }
+
+    /// The parts of the response that say what it used.
+    fn used(&self) -> Value {
+        json!({ "model": self.model, "stop_reason": self.stop_reason, "usage": self.usage })
     }
 
     fn finish(self) -> Reply {
@@ -1744,6 +1771,7 @@ async fn stream_message(
     body: &Value,
     app: &AppHandle,
     run: &str,
+    meter: &Meter,
 ) -> Result<Reply> {
     let send = |body: &Value, betas: &[&str]| {
         ai::request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
@@ -1784,6 +1812,13 @@ async fn stream_message(
     }
 
     let mut msg = SseMessage::default();
+    let read = read_stream(resp, &mut msg, app, run).await;
+    // One that was stopped or broke off still used what it had by then.
+    meter.record(&msg.used());
+    read.map(|_| msg.finish())
+}
+
+async fn read_stream(mut resp: reqwest::Response, msg: &mut SseMessage, app: &AppHandle, run: &str) -> Result<()> {
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| format!("The connection dropped: {e}"))? {
         if is_stopped(run) {
@@ -1817,7 +1852,7 @@ async fn stream_message(
             }
         }
     }
-    Ok(msg.finish())
+    Ok(())
 }
 
 // ------------------------------------------------------------ saved chats
@@ -2289,5 +2324,18 @@ mod tests {
         let r = m.finish();
         assert_eq!(r.content[0]["input"]["about"], "x");
         assert_eq!(r.stop_reason.as_deref(), Some("tool_use"));
+    }
+
+    #[test]
+    fn a_streamed_reply_says_what_it_used() {
+        let mut m = SseMessage::default();
+        let ev = |s: &str| format!("data: {s}");
+        m.feed(&ev(r#"{"type":"message_start","message":{"model":"claude-haiku-5-5","usage":{"input_tokens":40,"cache_read_input_tokens":900,"output_tokens":1}}}"#)).unwrap();
+        // Stopped here, it would count what it had read.
+        assert_eq!(m.used()["usage"]["input_tokens"], 40);
+        m.feed(&ev(r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":null,"output_tokens":75}}"#)).unwrap();
+        let used = m.used();
+        assert_eq!(used["model"], "claude-haiku-5-5");
+        assert_eq!(used["usage"], json!({ "input_tokens": 40, "cache_read_input_tokens": 900, "output_tokens": 75 }));
     }
 }

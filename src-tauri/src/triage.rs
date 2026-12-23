@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::ai::{self, Credential};
+use crate::usage::Meter;
 
 /// Messages per request. Enough to amortise the cached instructions, few
 /// enough that one bad answer costs little to redo.
@@ -373,6 +374,7 @@ pub fn apply_policy(v: &Verdict, input: &TriageInput) -> Category {
 async fn triage_batch(
     client: &reqwest::Client,
     cred: &Credential,
+    meter: &Meter,
     model: &str,
     inputs: &[TriageInput],
     examples: &[Example],
@@ -380,7 +382,7 @@ async fn triage_batch(
     prefs: &[Preference],
     priorities: &[PriorityHint],
 ) -> Result<Vec<Verdict>, String> {
-    let v = ai::send_message(client, cred, &request_body(model, inputs, examples, rules, prefs, priorities)).await?;
+    let v = ai::send_message(client, cred, &request_body(model, inputs, examples, rules, prefs, priorities), meter).await?;
     parse_response(&v, inputs)
 }
 
@@ -390,6 +392,7 @@ async fn triage_batch(
 /// first batch can't get through, so a bad key surfaces instead of hiding.
 pub async fn triage(
     cred: &Credential,
+    meter: &Meter,
     model: &str,
     inputs: Vec<TriageInput>,
     examples: &[Example],
@@ -406,7 +409,7 @@ pub async fn triage(
         .map(|batch| {
             let client = &client;
             async move {
-                let r = triage_batch(client, cred, model, &batch, examples, rules, prefs, priorities).await;
+                let r = triage_batch(client, cred, meter, model, &batch, examples, rules, prefs, priorities).await;
                 (batch, r)
             }
         })

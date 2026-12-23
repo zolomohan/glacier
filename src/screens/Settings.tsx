@@ -9,8 +9,9 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { api, errorText, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type SmartRule } from '../lib/api';
 import { forgetLogoKey, saveLogoKey, useLogoKey } from '../lib/logos';
 import { toast, toastError } from '../lib/toasts';
+import { UsagePanel } from './Usage';
 
-export type Section = 'claude' | 'folders' | 'account' | 'appearance';
+export type Section = 'claude' | 'usage' | 'folders' | 'account' | 'appearance';
 
 const GROUPS: { title: string; sections: { value: Section; label: string; icon: string }[] }[] = [
   { title: 'Preferences', sections: [{ value: 'appearance', label: 'Appearance', icon: 'sun' }] },
@@ -18,6 +19,7 @@ const GROUPS: { title: string; sections: { value: Section; label: string; icon: 
     title: 'pgeon Agent',
     sections: [
       { value: 'claude', label: 'Claude', icon: 'sparkles' },
+      { value: 'usage', label: 'Usage', icon: 'chart-column' },
       { value: 'folders', label: 'Smart folders', icon: 'folder' },
     ],
   },
@@ -112,6 +114,7 @@ export function Settings({
             <div className="settings-main" key={section}>
               <h1>{LABELS[section]}</h1>
               {section === 'claude' && <ClaudePanel ai={ai} onChanged={onAiChanged} />}
+              {section === 'usage' && <UsagePanel />}
               {section === 'folders' && <FoldersPanel several={accounts.length > 1} onChanged={onRulesChanged} />}
               {section === 'account' && (
                 <AccountPanel accounts={accounts} onDisconnect={onDisconnect} onAdd={onAdd} onSignIn={onSignIn} onPicture={onPicture} />
@@ -149,7 +152,7 @@ export function Settings({
 }
 
 /** A titled card of rows. */
-function Group({ title, hint, children }: { title?: string; hint?: string; children: ReactNode }) {
+export function Group({ title, hint, children }: { title?: string; hint?: string; children: ReactNode }) {
   return (
     <fieldset className="settings-group">
       {title && (
@@ -163,7 +166,7 @@ function Group({ title, hint, children }: { title?: string; hint?: string; child
   );
 }
 
-function Row({ title, children, action }: { title: ReactNode; children?: ReactNode; action?: ReactNode }) {
+export function Row({ title, children, action }: { title: ReactNode; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="data-row">
       <div>

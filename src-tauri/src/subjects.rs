@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::ai::{self, Credential};
+use crate::usage::Meter;
 
 /// Messages per request.
 const BATCH_SIZE: usize = 40;
@@ -153,6 +154,7 @@ pub fn clean(raw: &str) -> String {
 /// through.
 pub async fn simplify(
     cred: &Credential,
+    meter: &Meter,
     model: &str,
     inputs: Vec<SubjectInput>,
 ) -> Result<Vec<(String, String)>, String> {
@@ -165,7 +167,7 @@ pub async fn simplify(
         .map(|batch| {
             let client = &client;
             async move {
-                let resp = ai::send_message(client, cred, &request_body(model, &batch)).await?;
+                let resp = ai::send_message(client, cred, &request_body(model, &batch), meter).await?;
                 parse_response(&resp, &batch)
             }
         })

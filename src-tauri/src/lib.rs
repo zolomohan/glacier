@@ -15,6 +15,7 @@ pub mod subjects;
 pub mod sync;
 pub mod triage;
 pub mod trust;
+pub mod usage;
 
 use tauri::Manager;
 
@@ -61,6 +62,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             let db = db::Db::open(&dir.join("who-dis.sqlite"))?;
             chat::ensure_table(&db)?;
+            usage::ensure_table(&db)?;
             let auth = auth::AuthClient::new()?;
             app.manage(commands::AppState::new(db, auth));
             open_window(app.handle())?;
@@ -114,6 +116,7 @@ pub fn run() {
             commands::ai_test,
             commands::set_ai_model,
             commands::triage_recent,
+            usage::ai_usage,
             commands::logo_key,
             commands::set_logo_key,
             commands::set_category,

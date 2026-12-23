@@ -1,7 +1,8 @@
 import type {
   AccountInfo, AiInfo, BulkChange, Category, ChatProgress, ChatReply, Counts, EmailRow, Folder, MessageBody, MessageSummary,
-  SavedChat, SmartRule, View,
+  SavedChat, SmartRule, UsageFeature, UsageReport, UsageRow, View,
 } from '../lib/api';
+import { dayKey } from '../lib/usage';
 
 /**
  * Stands in for the Rust side when the dev server is opened in a browser:
@@ -152,10 +153,40 @@ const ai: AiInfo = {
   antProblem: null,
   hasKey: true,
   hasEnvKey: false,
-  model: 'claude-opus-5-5',
+  model: 'claude-haiku-5-5',
   models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
   triagedRecently: 412,
 };
+/** Made-up use of Claude, the same on every load: busier on weekdays. */
+function usage(days: number): UsageReport {
+  if (asked.get('usage') === 'none') return { rows: [], since: null };
+  const COUNTED = 48;
+  const KINDS: [UsageFeature, number, number, number][] = [
+    ['chat', 14, 21_000, 620],
+    ['sorting', 9, 6_400, 1_900],
+    ['folders', 5, 5_200, 1_100],
+    ['subjects', 3, 3_100, 900],
+  ];
+  const rows: UsageRow[] = [];
+  for (let ago = Math.min(days, COUNTED) - 1; ago >= 0; ago--) {
+    const d = new Date();
+    d.setDate(d.getDate() - ago);
+    const busy = ([0, 6].includes(d.getDay()) ? 0.3 : 1) * (0.55 + ((ago * 37) % 19) / 20);
+    for (const [feature, many, prompt, answer] of KINDS) {
+      const requests = Math.round(many * busy);
+      if (requests === 0) continue;
+      const older = feature === 'chat' && ago > 25;
+      const [read, write] = older ? [2, 10] : [0.1, 0.5];
+      const [input, output] = [requests * prompt, requests * answer];
+      const cached = Math.round(input * 0.6);
+      const cost = ((input - cached) * read + cached * read * 0.1 + output * write) / 1e6;
+      const model = older ? 'claude-sonnet-5-5' : 'claude-haiku-5-5';
+      rows.push({ day: dayKey(d), feature, model, requests, input, cached, output, cost, unpriced: 0 });
+    }
+  }
+  return { rows, since: Date.now() - (COUNTED - 1) * 86_400_000 };
+}
+
 let folders = [
   { id: BIKE, name: 'Bike', owner: CLOUD },
   { id: 21, name: 'Receipts', owner: CLOUD },
@@ -477,6 +508,7 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   set_ai_model: ({ model }) => void (ai.model = model),
   logo_key: () => logoKey,
   set_logo_key: ({ key }) => void (logoKey = key),
+  ai_usage: ({ days }) => usage(days),
   triage_recent: () => ({ triaged: 0, promotions: 0 }),
   list_smart_rules: ({ all }) => rules.filter((r) => all || r.account === active),
   delete_smart_rule: ({ folderId }) => void (rules = rules.filter((r) => r.folderId !== folderId)),
