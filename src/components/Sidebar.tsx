@@ -1,10 +1,13 @@
-import { useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { ArrangeDrag } from './ArrangeDrag';
 import { Avatar } from './Avatar';
 import { FolderMenu, type FolderPress } from './FolderMenu';
+import { Grip } from './Grip';
 import { Icon } from './Icon';
 import { CardArt } from './Mark';
 import { MenuList, pointOf, Popover, type MenuEntry } from './Popover';
 import { CODES_FOLDER, JUNK_PREFIX, TRANSACTIONS, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
+import { nudge, placed, useArranged, type Place } from '../lib/arrange';
 import { dragToAgent } from '../lib/dragEmail';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
@@ -17,7 +20,8 @@ const CARD_KEY = 'glacier.card.hidden';
 
 /**
  * The column down the left: the account, then the mail Claude has sorted,
- * the folders it keeps, and Junk by section.
+ * the folders it keeps, and Junk by section. Sections, and what's in them,
+ * can be dragged into another order.
  */
 export function Sidebar({
   route,
@@ -90,9 +94,55 @@ export function Sidebar({
   const underSmart = (f: Folder) => smartNames.some((n) => f.name === n || f.name.startsWith(`${n}/`));
   const smartOwn = own.filter(underSmart);
   const plain = own.filter((f) => !underSmart(f));
-  const item = (id: Route, label: string, icon: string, count?: number, tip?: string, folder?: Folder) => (
-    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} drag={folder && [folder.name]} active={route === id} onClick={() => onNavigate(id)} onMenu={folder && ((e) => openMenu(e, folder))} pointedAt={!!folder && folder.id === pointedAt} />
+  const arrange = useArranged();
+  const item = (at: Place, id: Route, label: string, icon: string, count?: number, tip?: string, folder?: Folder) => (
+    <NavItem key={at.id} at={at} label={label} icon={icon} count={count} tip={tip} drag={folder && [folder.name]} active={route === id} onClick={() => onNavigate(id)} onMenu={folder && ((e) => openMenu(e, folder))} pointedAt={!!folder && folder.id === pointedAt} />
   );
+  const tree = { route, onNavigate, all: folders, onMenu: openMenu, pointedAt };
+
+  /** The mail screens, with Codes and Transactions among them. */
+  const inMail = (id: string): Place => ({ list: 'mail', id });
+  const mail: Record<string, ReactNode> = {
+    important: item(inMail('important'), 'important', 'Important', 'flag', counts?.important_unread, 'Only mail you set to Important'),
+    inbox: item(inMail('inbox'), 'mail', 'Inbox', 'inbox', counts?.mail_unread),
+    ...(codes && { codes: item(inMail('codes'), folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'Moves to Junk after 3 days', codes) }),
+    ...(txRoot && {
+      transactions: <FolderTree key="transactions" {...tree} folders={txFolders} storageKey="closedTransactions" pinned={inMail('transactions')} />,
+    }),
+    archive: item(inMail('archive'), 'archive', 'Archive', 'archive'),
+    sent: item(inMail('sent'), 'sent', 'Sent', 'send'),
+  };
+  const junkBy = new Map(junk.map((f) => [f.name, f]));
+  const sections: Record<string, ReactNode> = {
+    mail: (
+      <nav key="mail" className="nav" aria-label="Mail" {...placed({ list: 'sections', id: 'mail' })}>
+        {arrange('mail', Object.keys(mail)).map((id) => mail[id])}
+      </nav>
+    ),
+    smart: (
+      <NavGroup key="smart" label="Smart folders" storageKey="smart">
+        <FolderTree {...tree} folders={smartOwn} storageKey="closedSmartFolders" groupOrphans />
+        <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} inTree />
+      </NavGroup>
+    ),
+    ...(plain.length > 0 && {
+      folders: (
+        <NavGroup key="folders" label="Folders" storageKey="folders">
+          <FolderTree {...tree} folders={plain} storageKey="closedFolders" />
+        </NavGroup>
+      ),
+    }),
+    ...(junk.length > 0 && {
+      junk: (
+        <NavGroup key="junk" label="Junk" storageKey="junk">
+          {arrange('junk', [...junkBy.keys()]).map((name) => {
+            const f = junkBy.get(name)!;
+            return item({ list: 'junk', id: name }, folderRoute(f.id), name.slice(JUNK_PREFIX.length), 'ban', undefined, undefined, f);
+          })}
+        </NavGroup>
+      ),
+    }),
+  };
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
@@ -125,42 +175,7 @@ export function Sidebar({
       </header>
 
       <div className="side-scroll">
-        <nav className="nav" aria-label="Mail">
-          {item('important', 'Important', 'flag', counts?.important_unread, 'Only mail you set to Important')}
-          {item('mail', 'Inbox', 'inbox', counts?.mail_unread)}
-          {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'Moves to Junk after 3 days', codes)}
-          {txRoot && (
-            <FolderTree folders={txFolders} route={route} onNavigate={onNavigate} storageKey="closedTransactions" all={folders} onMenu={openMenu} pointedAt={pointedAt} />
-          )}
-          {item('archive', 'Archive', 'archive')}
-          {item('sent', 'Sent', 'send')}
-        </nav>
-
-        <NavGroup label="Smart folders" storageKey="smart">
-          <FolderTree
-            folders={smartOwn}
-            route={route}
-            onNavigate={onNavigate}
-            storageKey="closedSmartFolders"
-            groupOrphans
-            all={folders}
-            onMenu={openMenu}
-            pointedAt={pointedAt}
-          />
-          <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} inTree />
-        </NavGroup>
-
-        {plain.length > 0 && (
-          <NavGroup label="Folders" storageKey="folders">
-            <FolderTree folders={plain} route={route} onNavigate={onNavigate} storageKey="closedFolders" all={folders} onMenu={openMenu} pointedAt={pointedAt} />
-          </NavGroup>
-        )}
-
-        {junk.length > 0 && (
-          <NavGroup label="Junk" storageKey="junk">
-            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, undefined, f))}
-          </NavGroup>
-        )}
+        {arrange('sections', Object.keys(sections)).map((id) => sections[id])}
       </div>
 
       {status && <div className="side-status">{status}</div>}
@@ -178,6 +193,8 @@ export function Sidebar({
           onRemoved={(gone) => gone.some((f) => folderRoute(f.id) === route) && onNavigate('mail')}
         />
       )}
+      <ArrangeDrag />
+      <Grip label="Resize sidebar" name="sidebar" min={220} max={400} />
     </aside>
   );
 }
@@ -188,6 +205,13 @@ const txRank = (name: string) => {
   const i = TX_ORDER.indexOf(name.slice(TRANSACTIONS.length + 1));
   return i < 0 ? TX_ORDER.length : i;
 };
+
+/** A row's padding, how far each level goes in, and the room a chevron
+ *  takes, so the lines can be drawn from the middle of the parent's icon. */
+const INSET = 4;
+const INDENT = 22;
+const CHEVRON = 14;
+const lineAt = (depth: number, shift: number) => ({ '--line-x': `${INSET + (depth - 1) * INDENT + CHEVRON + 4 + 7 + shift}px` }) as CSSProperties;
 
 /** Every path above a folder's, nearest first: "A/B/C" gives "A/B", "A". */
 function ancestors(name: string): string[] {
@@ -202,6 +226,9 @@ function ancestors(name: string): string[] {
  *
  * With `groupOrphans`, a folder whose parent isn't in this list still sits
  * under the parent's name, on a row that only folds.
+ *
+ * With `pinned`, the folder at the top is one of another list, and its
+ * subfolders are always showing.
  */
 function FolderTree({
   folders,
@@ -209,6 +236,7 @@ function FolderTree({
   onNavigate,
   storageKey,
   groupOrphans = false,
+  pinned,
   all,
   onMenu,
   pointedAt,
@@ -218,6 +246,8 @@ function FolderTree({
   onNavigate: (route: Route) => void;
   storageKey: string;
   groupOrphans?: boolean;
+  /** Where the top folder sits in the list it belongs to. */
+  pinned?: Place;
   /** Every folder, so a row that only folds still has its folder's menu. */
   all: Folder[];
   onMenu: (e: MouseEvent<HTMLElement>, folder: Folder) => void;
@@ -256,34 +286,64 @@ function FolderTree({
   };
   /** The folders under a name that's only a heading, for dragging them all. */
   const within = (name: string) => folders.map((f) => f.name).filter((n) => n.startsWith(`${name}/`));
-  const render = (parent: string | null, depth: number): ReactNode =>
-    (children.get(parent) ?? []).map((name) => {
+  const arrange = useArranged();
+  // A pinned folder has no chevron, so everything under it sits that much
+  // further left.
+  const shift = pinned ? -CHEVRON : 0;
+  const render = (parent: string | null, depth: number): ReactNode => {
+    const list = `${storageKey}:${parent ?? ''}`;
+    return arrange(list, children.get(parent) ?? []).map((name) => {
       const f = byName.get(name);
       const kids = children.get(name)?.length ?? 0;
-      const open = !closed.has(name);
+      const fixed = !!pinned && parent === null;
+      const open = fixed || !closed.has(name);
+      const at = fixed ? pinned : { list, id: name };
       const id = f && folderRoute(f.id);
       const real = f ?? all.find((x) => x.name === name);
       return (
-        <div key={name} role="group">
+        <div
+          key={name}
+          role="group"
+          className={depth ? `tree-kid ${kids ? 'has-kids' : ''}` : undefined}
+          style={depth ? lineAt(depth, shift) : undefined}
+          {...placed(at)}
+        >
           <NavItem
+            at={at}
+            marked
             label={parent ? name.slice(parent.length + 1) : name}
             icon={kids && open ? 'folder-open' : 'folder'}
             count={f?.unread_count}
-            depth={depth}
+            pad={fixed ? undefined : INSET + depth * INDENT + shift}
             drag={f ? [f.name] : within(name)}
             active={route === id}
             onClick={() => (id ? onNavigate(id) : toggle(name))}
-            onToggle={kids ? () => toggle(name) : undefined}
+            onToggle={kids && !fixed ? () => toggle(name) : undefined}
             onMenu={real && ((e) => onMenu(e, real))}
             pointedAt={!!real && real.id === pointedAt}
-            inTree
+            inTree={!fixed}
             open={open}
           />
-          {kids > 0 && open && render(name, depth + 1)}
+          {kids > 0 && (
+            <div className={`nav-fold tree-fold ${open ? '' : 'is-closed'}`} style={lineAt(depth + 1, shift)}>
+              <div className="nav" inert={!open}>
+                {render(name, depth + 1)}
+              </div>
+            </div>
+          )}
         </div>
       );
     });
+  };
   return <>{render(null, 0)}</>;
+}
+
+/** Option with an arrow moves what's focused up or down its list. */
+function moveByKey(e: KeyboardEvent, at: Place) {
+  const by = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+  if (!by || !e.altKey) return;
+  e.preventDefault();
+  nudge(at, by);
 }
 
 function NavItem({
@@ -292,7 +352,9 @@ function NavItem({
   count,
   tip,
   active = false,
-  depth = 0,
+  at,
+  marked = false,
+  pad,
   drag,
   onToggle,
   open,
@@ -306,7 +368,12 @@ function NavItem({
   count?: number;
   tip?: string;
   active?: boolean;
-  depth?: number;
+  /** Its place in the sidebar, if it can be moved. */
+  at?: Place;
+  /** What it's in carries the marks of its place, subfolders and all. */
+  marked?: boolean;
+  /** Space before it, when it's further in than the rest. */
+  pad?: number;
   /** Full names of the folders it carries when dragged to the agent. */
   drag?: string[];
   onToggle?: () => void;
@@ -321,7 +388,8 @@ function NavItem({
   return (
     <button
       className={`nav-item ${active ? 'is-active' : ''} ${inTree ? 'in-tree' : ''} ${pointedAt ? 'is-pointed-at' : ''}`}
-      style={depth ? { paddingLeft: 4 + depth * 16 } : undefined}
+      {...(marked ? {} : placed(at))}
+      style={pad !== undefined ? { paddingLeft: pad } : undefined}
       aria-current={active ? 'page' : undefined}
       aria-expanded={onToggle ? open : undefined}
       data-tip={tip}
@@ -333,7 +401,8 @@ function NavItem({
           onMenu(e);
         })
       }
-      onPointerDown={drag && ((e) => dragToAgent(e, { folders: drag }))}
+      onPointerDown={(drag || at) && ((e) => dragToAgent(e, { folders: drag ?? [] }, at && { ...at, label, icon }))}
+      onKeyDown={at && ((e) => moveByKey(e, at))}
     >
       {onToggle ? (
         <span
@@ -357,9 +426,11 @@ function NavItem({
   );
 }
 
-/** A run of the sidebar that folds away under its name, and stays folded. */
+/** A run of the sidebar that folds away under its name, and stays folded.
+ *  Its name is also what it's dragged by. */
 function NavGroup({ label, storageKey, children }: { label: string; storageKey: string; children: ReactNode }) {
   const key = `glacier.nav.${storageKey}`;
+  const at: Place = { list: 'sections', id: storageKey };
   const [open, setOpen] = useState(() => {
     try {
       return localStorage.getItem(key) !== 'closed';
@@ -376,13 +447,19 @@ function NavGroup({ label, storageKey, children }: { label: string; storageKey: 
     }
   };
   return (
-    <section className={`nav-group ${open ? '' : 'is-closed'}`}>
-      <button className="nav-group-label" onClick={toggle} aria-expanded={open}>
+    <section className="nav-group" {...placed(at)}>
+      <button
+        className={`nav-group-label ${open ? '' : 'is-closed'}`}
+        onClick={toggle}
+        aria-expanded={open}
+        onPointerDown={(e) => dragToAgent(e, {}, { ...at, label })}
+        onKeyDown={(e) => moveByKey(e, at)}
+      >
         <Icon name="chevron-right" size={12} strokeWidth={2.4} />
         {label}
       </button>
       {/* 0fr to 1fr: the only height CSS can animate to without measuring. */}
-      <div className="nav-fold">
+      <div className={`nav-fold ${open ? '' : 'is-closed'}`}>
         <nav className="nav" aria-label={label} inert={!open}>
           {children}
         </nav>

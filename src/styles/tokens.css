@@ -90,6 +90,8 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --fast: 150ms;
   --base: 200ms;
+  /* A folder opening or closing in the sidebar. */
+  --fold: 140ms;
   --slow: 300ms;
 
   --hairline: 0.5px;

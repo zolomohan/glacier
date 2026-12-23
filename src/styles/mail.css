@@ -2,8 +2,9 @@
    Mail: the list, the reader, and the first screen before there's any.
    ================================================================= */
 
-.mailbox { display: grid; grid-template-columns: var(--list-w) minmax(0, 1fr); height: 100%; }
-.mail-list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: var(--hairline) solid var(--line-soft); }
+/* The list is as wide as it was dragged to, as long as an email still fits beside it. */
+.mailbox { --list-now: var(--list-set, var(--list-w)); display: grid; grid-template-columns: min(var(--list-now), max(260px, 100% - 320px)) minmax(0, 1fr); height: 100%; }
+.mail-list-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: var(--hairline) solid var(--line-soft); }
 
 .tabs { display: flex; align-items: center; gap: var(--s-3); flex-shrink: 0; height: 43.5px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
 .tab {
@@ -147,11 +148,12 @@
 /* ------------------------------------------------------------ welcome */
 
 /* Measured by the room mail has, which the agent's sidebar can take from. */
-@container mail (max-width: 900px) { .mailbox { grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); } }
+@container mail (max-width: 900px) { .mailbox { --list-now: var(--list-set, 320px); } }
 /* One at a time: the list, or the email opened from it. */
 @container mail (max-width: 640px) {
   .mailbox { grid-template-columns: minmax(0, 1fr); }
   .mail-list-pane { border-right: none; }
+  .mail-list-pane > .grip { display: none; }
   .mailbox:not(.is-reading) .mail-reader-pane, .mailbox.is-reading .mail-list-pane { display: none; }
   .reader-meta { padding: 16px 16px 12px; }
   .mail-text { padding-inline: 16px; }

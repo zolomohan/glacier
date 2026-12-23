@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { Grip } from '../components/Grip';
 import { Icon } from '../components/Icon';
 import { Button } from '../components/ui';
 import { FolderPath, RuleButton } from '../components/FolderPath';
@@ -488,6 +489,7 @@ export function Mailbox({
             />
           ))}
         </div>
+        <Grip label="Resize email list" name="list" min={260} max={640} />
       </section>
       <section className="mail-reader-pane">
         {open ? (
