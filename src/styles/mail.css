@@ -35,8 +35,9 @@
   align-items: center;
   gap: var(--s-6);
   width: 100%;
+  position: relative;
   height: 55px;
-  padding: 0 8px;
+  padding: 0 8px 0 16px;
   border-radius: var(--r-md);
   color: var(--ink);
   text-align: left;
@@ -62,7 +63,8 @@
 .mail-row-top strong { flex: 1; min-width: 0; font-weight: var(--weight-medium); color: var(--ink-2); }
 .mail-row.is-unread .mail-row-top strong { color: var(--ink-strong); }
 .mail-row-top time { flex-shrink: 0; margin-left: 8px; font-size: var(--text-xs); color: var(--ink-2); }
-.unread-dot { flex-shrink: 0; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
+/* In the row's left edge, so names line up whether read or not. */
+.unread-dot { position: absolute; left: 5px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--accent); }
 .mail-row-subject { height: 16px; font-size: var(--text-xs); color: var(--ink-2); }
 .mail-row.is-unread .mail-row-subject { color: var(--ink); }
 .mail-row-star { flex-shrink: 0; margin-left: 6px; color: var(--amber); fill: var(--amber); }

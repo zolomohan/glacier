@@ -583,6 +583,7 @@ function MailRow({
       onContextMenu={onMenu}
       onPointerDown={onGrab}
     >
+      {m.is_unread && <i className="unread-dot" aria-label="Unread" />}
       <span
         className="mail-row-pick"
         onClick={(e) => {
@@ -596,7 +597,6 @@ function MailRow({
       </span>
       <span className="mail-row-text">
         <span className="mail-row-top">
-          {m.is_unread && <i className="unread-dot" aria-label="Unread" />}
           <strong>{name}</strong>
           {m.priority && m.priority !== 'normal' && (
             <Icon name={PRIORITY_ICON[m.priority]} size={13} strokeWidth={2.4} className={`mail-row-priority is-${m.priority}`} />
