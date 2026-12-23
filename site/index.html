@@ -3,11 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>pgeon: Mac email, sorted by Claude</title>
-    <meta name="description" content="A Mac email app with Claude inside. It sorts new mail, says why something matters, and files the rest. Bring your own Claude key." />
+    <title>pgeon: local-first email for the Mac</title>
+    <meta name="description" content="A local-first email app for the Mac with Claude inside. No pgeon account, no pgeon server, and your own Claude key." />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="pgeon: Mac email, sorted by Claude" />
-    <meta property="og:description" content="A Mac email app with Claude inside. Bring your own Claude key." />
+    <meta property="og:title" content="pgeon: local-first email for the Mac" />
+    <meta property="og:description" content="A local-first email app for the Mac with Claude inside. No pgeon account, no pgeon server, and your own Claude key." />
     <meta property="og:url" content="https://zolomohan.github.io/pgeon/" />
     <meta property="og:image" content="https://zolomohan.github.io/pgeon/share.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -33,6 +33,7 @@
     <header class="top wrap">
       <a class="brand" href="#main" aria-label="pgeon"><svg aria-hidden="true"><use href="#bird" /></svg><span>pgeon</span></a>
       <nav aria-label="Page">
+        <a href="#local">Local first</a>
         <a href="#sorting">Sorting</a>
         <a href="#agent">Agent</a>
         <a href="#key">Your key</a>
@@ -52,11 +53,11 @@
       <section class="hero">
         <div class="wrap hero-top">
           <div class="hero-text">
-            <h1>Open your mail to only what needs you</h1>
-            <p>pgeon is an email app for the Mac with Claude inside. It sorts new mail as it arrives, tells you why something matters, and files the rest where you can find it.</p>
+            <h1>Local-first email, with Claude inside</h1>
+            <p>pgeon runs on your Mac, with no pgeon account and no pgeon server. Claude sorts new mail, tells you why something matters, and files the rest.</p>
             <div class="actions">
               <a class="button is-main" href="https://github.com/zolomohan/pgeon">View on GitHub</a>
-              <a class="button" href="#key">Bring your own Claude key</a>
+              <a class="button" href="#local">See what’s kept on your Mac</a>
             </div>
           </div>
           <!-- The sidebar card's drawing in the app, let out of its card. -->
@@ -75,60 +76,99 @@
         </div>
       </section>
 
-      <section class="wrap split" id="sorting">
-        <div class="say">
-          <h2>Every email says why it’s here</h2>
-          <p>Under each sender is Claude’s reason in a few words: a signature due Thursday, an appointment to confirm, a lease running out.</p>
-          <p>If it gets one wrong, move the email or tell the agent. “Bank offers don’t belong in Important” becomes a rule for the mail that follows.</p>
-        </div>
-        <div class="pane is-cut">
-          <shot name="important" alt="The Important list. Each email has a short reason under it, such as “Your lease runs out on 31 January”.">
+      <section class="local" id="local">
+        <svg class="lines" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <path d="M0 200H1440M0 700H1440M150 0V900M720 0V900M1290 0V900" />
+          <circle cx="435" cy="450" r="285" /><circle cx="435" cy="450" r="430" /><ellipse cx="1005" cy="450" rx="285" ry="430" /><ellipse cx="1290" cy="450" rx="140" ry="250" />
+        </svg>
+        <div class="wrap">
+          <div class="local-head">
+            <h2>Local first, with nothing in the middle</h2>
+            <p>pgeon is an app, not a service. It keeps its own database on your disk and talks straight to your mail provider and to Claude. Nothing passes through us.</p>
+          </div>
+          <div class="map">
+            <div class="mac">
+              <div class="screen">
+                <h3>Kept on your Mac</h3>
+                <ul>
+                  <li>The mail list, with subjects and previews</li>
+                  <li>Your folders, rules and how each email was sorted</li>
+                  <li>Your saved chats</li>
+                  <li>Your sign-ins and Claude key, in the Keychain</li>
+                </ul>
+              </div>
+              <i></i>
+            </div>
+            <svg class="wires" viewBox="0 0 100 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 150C60 150 40 50 100 50M0 150H100M0 150C60 150 40 250 100 250" /></svg>
+            <div class="ends">
+              <div><h3>Gmail</h3><p>Your mail comes from here, and changes you make go back. Full emails open straight from Gmail.</p></div>
+              <div><h3>iCloud Mail</h3><p>The same, directly with Apple.</p></div>
+              <div><h3>Anthropic</h3><p>To sort: sender, subject, labels and a short preview. When you ask something: the chat, and the emails and attachments Claude looks up to answer.</p></div>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section class="wrap split is-flipped" id="agent">
-        <div class="pane">
-          <shot name="approve" alt="Claude proposes a Flights folder, shows the two emails that would go in it, and waits for Apply or Decline.">
+      <section class="sorting" id="sorting">
+        <div class="wrap centred">
+          <h2>Only what needs you, and why</h2>
+          <p>Claude leaves a reason under each email in a few words. If it gets one wrong, move the email or tell the agent, and “bank offers don’t belong in Important” becomes a rule.</p>
         </div>
-        <div class="say">
-          <h2>Ask for it, then say yes</h2>
-          <p>Write what you want in plain words. Claude searches your mail, opens emails and attachments, and shows you exactly what it would change.</p>
-          <ul class="asks">
-            <li>Catch me up on everything since yesterday</li>
-            <li>Make a folder for all my flights</li>
-            <li>Find newsletters I never open and send them to Junk</li>
-            <li>What’s in this PDF?</li>
-          </ul>
-          <p>The agent’s changes wait for you to apply them. When you trust it with the small things, switch it to go ahead by itself.</p>
+        <div class="stage">
+          <svg class="lines" viewBox="0 0 1440 620" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M0 30H60C330 30 330 210 520 210M0 76H127C330 76 330 227 520 227M0 122H194C330 122 330 244 520 244M0 168H111C330 168 330 261 520 261M0 214H178C330 214 330 278 520 278M0 260H95C330 260 330 295 520 295M0 306H162C330 306 330 312 520 312M0 352H79C330 352 330 329 520 329M0 398H146C330 398 330 346 520 346M0 444H63C330 444 330 363 520 363M0 490H130C330 490 330 380 520 380M0 536H197C330 536 330 397 520 397M0 582H114C330 582 330 414 520 414" /><circle cx="60" cy="30" r="5" /><circle cx="127" cy="76" r="9" /><circle cx="194" cy="122" r="5" /><circle cx="111" cy="168" r="14" /><circle cx="178" cy="214" r="7" /><circle cx="95" cy="260" r="5" /><circle cx="162" cy="306" r="9" /><circle cx="79" cy="352" r="5" /><circle cx="146" cy="398" r="14" /><circle cx="63" cy="444" r="7" /><circle cx="130" cy="490" r="5" /><circle cx="197" cy="536" r="9" /><circle cx="114" cy="582" r="5" /><path class="is-lit" d="M920 270C1090 270 1090 130 1240 130H1440M920 312C1090 312 1090 310 1240 310H1440M920 354C1090 354 1090 490 1240 490H1440" /><circle class="is-lit" cx="1240" cy="130" r="10" /><circle class="is-lit" cx="1240" cy="130" r="26" /><circle class="is-lit" cx="1240" cy="310" r="10" /><circle class="is-lit" cx="1240" cy="310" r="26" /><circle class="is-lit" cx="1240" cy="490" r="10" /><circle class="is-lit" cx="1240" cy="490" r="26" /></svg>
+          <div class="shot"><shot name="important" alt="The Important list. Each email has a short reason under it, such as “Your lease runs out on 31 January”."></div>
         </div>
       </section>
 
-      <section class="wrap split" id="folders">
-        <div class="say">
+      <section class="agent" id="agent">
+        <svg class="lines" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M0 170H1440M0 730H1440M400 0V900M1240 0V900" /><circle cx="400" cy="450" r="280" /><circle cx="400" cy="450" r="370" /><circle cx="400" cy="450" r="470" /><circle cx="400" cy="450" r="580" /><circle cx="400" cy="450" r="700" /><ellipse cx="1100" cy="450" rx="140" ry="280" /></svg>
+        <div class="wrap split">
+          <div class="shot"><shot name="approve" alt="Claude proposes a Flights folder, shows the two emails that would go in it, and waits for Apply or Decline."></div>
+          <div class="say">
+            <h2>Ask for it, then say yes</h2>
+            <p>Write what you want in plain words. Claude searches your mail, opens emails and attachments, and shows you exactly what it would change.</p>
+            <ul class="asks">
+              <li>Catch me up on everything since yesterday</li>
+              <li>Make a folder for all my flights</li>
+              <li>Find newsletters I never open and send them to Junk</li>
+              <li>What’s in this PDF?</li>
+            </ul>
+            <p>The agent’s changes wait for you to apply them. When you trust it with the small things, switch it to go ahead by itself.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="folders" id="folders">
+        <svg class="lines" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><path d="M30 900V253Q30 235 48 235H180Q194 235 202 247L214 265Q220 273 232 273H1392Q1410 273 1410 291V900" /><path d="M105 900V319Q105 301 123 301H255Q269 301 277 313L289 331Q295 339 307 339H1317Q1335 339 1335 357V900" /><path d="M180 900V385Q180 367 198 367H330Q344 367 352 379L364 397Q370 405 382 405H1242Q1260 405 1260 423V900" /><path d="M255 900V451Q255 433 273 433H405Q419 433 427 445L439 463Q445 471 457 471H1167Q1185 471 1185 489V900" /><path d="M330 900V517Q330 499 348 499H480Q494 499 502 511L514 529Q520 537 532 537H1092Q1110 537 1110 555V900" /><path d="M405 900V583Q405 565 423 565H555Q569 565 577 577L589 595Q595 603 607 603H1017Q1035 603 1035 621V900" /></svg>
+        <div class="wrap">
           <h2>Folders that fill themselves</h2>
-          <dl>
-            <div><dt>Smart folders</dt><dd>Describe what belongs, once. Matching mail is filed as it arrives.</dd></div>
-            <div><dt>Transactions</dt><dd>UPI, cards and bank transfers, kept together and out of Important.</dd></div>
-            <div><dt>Junk, in sections</dt><dd>Promotions, newsletters and cold sales each get their own place. Mail sorted there is archived, not deleted, so you can still look something up.</dd></div>
-            <div><dt>Gmail and iCloud</dt><dd>Add several accounts and switch between them. The agent can look in all of them at once.</dd></div>
-          </dl>
-        </div>
-        <div class="pane is-narrow">
-          <shot name="folders" alt="The sidebar, with Smart folders, Transactions, Folders and Junk, each holding folders of its own.">
+          <div class="around">
+            <dl>
+              <div><dt>Smart folders</dt><dd>Describe what belongs, once. Matching mail is filed as it arrives.</dd></div>
+              <div><dt>Transactions</dt><dd>UPI, cards and bank transfers, kept together and out of Important.</dd></div>
+            </dl>
+            <div class="shot"><shot name="folders" alt="The sidebar, with Smart folders, Transactions, Folders and Junk, each holding folders of its own."></div>
+            <dl>
+              <div><dt>Junk, in sections</dt><dd>Promotions, newsletters and cold sales each get their own place. Mail sorted there is archived, not deleted.</dd></div>
+              <div><dt>Gmail and iCloud</dt><dd>Add several accounts and switch between them. The agent can look in all of them at once.</dd></div>
+            </dl>
+          </div>
         </div>
       </section>
 
       <section class="key" id="key">
+        <svg class="lines is-key" viewBox="0 0 900 420" aria-hidden="true"><path d="M30 120H1500M30 300H1500M30 -300V420M210 -300V420M390 -300V420" /><g class="is-lit"><circle cx="210" cy="210" r="180" /><circle cx="210" cy="210" r="90" /><path d="M385 170H860L890 210L860 250H800V310H750V250H710V340H650V250H385" /><path d="M392 210H890" /></g></svg>
         <div class="wrap">
           <div class="key-head">
             <h2>Bring your own Claude key</h2>
-            <p>pgeon has no subscription and no server in the middle. You connect your own Anthropic account, and your Mac talks to Claude directly.</p>
+            <p>There’s no pgeon subscription. You connect your own Anthropic account, and pay Anthropic for what you use.</p>
           </div>
           <div class="key-body">
+            <div class="shot"><shot name="claude" alt="Claude settings in pgeon: signing in with Anthropic, and an API key saved in the macOS Keychain."></div>
             <div class="ways">
               <div>
                 <h3>Paste an API key</h3>
-                <p>Make one at <a href="https://platform.claude.com">platform.claude.com</a> and paste it in Settings. It’s kept in the macOS Keychain, and you can remove it there at any time.</p>
+                <p>Make one at <a href="https://platform.claude.com">platform.claude.com</a> and paste it in Settings. It’s kept in the macOS Keychain, and you can remove it at any time.</p>
               </div>
               <div>
                 <h3>Or sign in with Anthropic</h3>
@@ -137,35 +177,26 @@
 ant auth login</code></pre>
               </div>
               <div>
-                <h3>Pick the model, pay for what you use</h3>
-                <p>Choose Opus, Sonnet or Haiku. Anthropic bills your Console account for usage. A claude.ai plan doesn’t cover it.</p>
+                <h3>Pick the model</h3>
+                <p>Choose Opus, Sonnet or Haiku. Usage goes on your Anthropic Console account. A claude.ai plan doesn’t cover it.</p>
               </div>
             </div>
-            <div class="pane">
-              <shot name="claude" alt="Claude settings in pgeon: signing in with Anthropic, and an API key saved in the macOS Keychain.">
-            </div>
-          </div>
-
-          <h3 class="sent-title">What Claude sees</h3>
-          <div class="sent">
-            <div><h4>When mail is sorted</h4><p>The sender, subject, labels and a short preview. Not the full email.</p></div>
-            <div><h4>When you ask something</h4><p>The chat so far, and the emails and attachments Claude looks up to answer you.</p></div>
-            <div><h4>What stays on your Mac</h4><p>The database pgeon keeps of your mail and chats, and your sign-ins. There’s no pgeon server to copy them to.</p></div>
           </div>
         </div>
       </section>
 
-      <section class="wrap get" id="get">
-        <div>
+      <section class="get" id="get">
+        <svg class="lines" viewBox="0 0 1440 860" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M0 780H1440M180 0V860M1260 0V860" /><circle cx="180" cy="780" r="70" /><circle cx="180" cy="780" r="8" /><ellipse cx="1260" cy="560" rx="110" ry="220" /><path class="is-lit" d="M180 780C300 40 800 -60 1205 178" /><use href="#bird" x="1205" y="125" width="58" height="89" /></svg>
+        <div class="wrap centred">
           <h2>Get pgeon</h2>
           <p>There’s no download yet, so for now you build it yourself on a Mac. You need Node, Yarn, Rust and Xcode 26 or later.</p>
-          <p>To connect Gmail, add your own Google OAuth client to <code>src-tauri/.env.local</code>. iCloud Mail only needs an app-specific password from Apple.</p>
-          <a class="button is-main" href="https://github.com/zolomohan/pgeon">View on GitHub</a>
-        </div>
-        <pre><code>git clone https://github.com/zolomohan/pgeon.git
+          <pre><code>git clone https://github.com/zolomohan/pgeon.git
 cd pgeon
 yarn install
 yarn tauri dev</code></pre>
+          <p>To connect Gmail, add your own Google OAuth client to <code>src-tauri/.env.local</code>. iCloud Mail only needs an app-specific password from Apple.</p>
+          <a class="button is-main" href="https://github.com/zolomohan/pgeon">View on GitHub</a>
+        </div>
       </section>
     </main>
 
