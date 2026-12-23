@@ -4,18 +4,46 @@ import { api } from './api';
 /**
  * Company logos from Logo.dev, by the sender's domain. Off until the user
  * adds their own publishable key; then the domain, never the address, is all
- * Logo.dev is told. The webview caches the pictures.
+ * Logo.dev is told.
+ *
+ * The webview keeps each picture for the day Logo.dev's servers allow. Its
+ * terms don't let an app save lasting copies of them, so nothing here does.
  */
 
 let key: string | null = null;
 let asked = false;
 const watchers = new Set<() => void>();
-/** Addresses with no logo, so a row that scrolls back doesn't ask again. */
-const missing = new Set<string>();
+
+/**
+ * Domains whose logo didn't load, kept across restarts so they aren't asked
+ * for each time. A picture doesn't say why it failed, and a first look at a
+ * full list can meet the rate limit, so one failure waits minutes and only a
+ * second in a row waits a week.
+ */
+const MISSING_KEY = 'pgeon.logos.missing';
+const FIRST_WAIT = 10 * 60_000;
+const LONG_WAIT = 7 * 24 * 60 * 60_000;
+type Miss = { times: number; until: number };
+const missing = new Map<string, Miss>(readMissing());
+
+function readMissing(): [string, Miss][] {
+  try {
+    return Object.entries(JSON.parse(localStorage.getItem(MISSING_KEY) ?? '{}') as Record<string, Miss>);
+  } catch {
+    return [];
+  }
+}
+
+function saveMissing() {
+  try {
+    localStorage.setItem(MISSING_KEY, JSON.stringify(Object.fromEntries(missing)));
+  } catch {
+    /* this visit only */
+  }
+}
 
 function keep(next: string | null) {
   key = next;
-  missing.clear();
   watchers.forEach((w) => w());
 }
 
@@ -53,11 +81,23 @@ const address = (domain: string, token: string) =>
 /** Where a sender's logo is, or null when they're shown by their initial. */
 export function logoFor(email: string | undefined, token: string | null): string | null {
   const domain = token && email ? brandDomain(email) : null;
-  const url = domain && address(domain, token!);
-  return url && !missing.has(url) ? url : null;
+  if (!domain || (missing.get(domain)?.until ?? 0) > Date.now()) return null;
+  return address(domain, token!);
 }
 
-export const noLogo = (url: string) => void missing.add(url);
+/** A logo loaded, or didn't. */
+export function logoSettled(url: string, loaded: boolean) {
+  const domain = new URL(url).pathname.slice(1);
+  if (loaded) {
+    if (missing.delete(domain)) saveMissing();
+    return;
+  }
+  // Offline says nothing about the logo.
+  if (!navigator.onLine) return;
+  const times = (missing.get(domain)?.times ?? 0) + 1;
+  missing.set(domain, { times, until: Date.now() + (times > 1 ? LONG_WAIT : FIRST_WAIT) });
+  saveMissing();
+}
 
 /** Tries a key on a logo that is sure to exist, then keeps it. */
 export async function saveLogoKey(given: string) {
@@ -70,6 +110,9 @@ export async function saveLogoKey(given: string) {
     throw new Error("Logo.dev didn't answer to that key. Check it has no domain restrictions, and that you're online.");
   });
   await api.setLogoKey(token);
+  // What failed before may have been the old key's doing.
+  missing.clear();
+  saveMissing();
   keep(token);
 }
 

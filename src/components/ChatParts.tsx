@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { Button } from './ui';
 import { ChatMarkdown } from './ChatMarkdown';
 import type { Part } from '../lib/chat';
-import { logoFor, noLogo, useLogoKey } from '../lib/logos';
+import { logoFor, logoSettled, useLogoKey } from '../lib/logos';
 import { CATEGORY_LABEL, when, type EmailRow, type PendingChange } from '../lib/api';
 
 /* The pieces of the chat: an answer as it streams, the lookups behind it
@@ -206,9 +206,12 @@ export function Avatar({ name, email, size = 32 }: { name: string; email?: strin
           alt=""
           draggable={false}
           referrerPolicy="no-referrer"
-          onLoad={() => setSettled({ url, loaded: true })}
+          onLoad={() => {
+            logoSettled(url, true);
+            setSettled({ url, loaded: true });
+          }}
           onError={() => {
-            noLogo(url);
+            logoSettled(url, false);
             setSettled({ url, loaded: false });
           }}
         />
