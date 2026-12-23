@@ -62,9 +62,10 @@ export function Sidebar({
   // Transactions has a section of its own, apart from smart folders and
   // the rest, with its kinds in a fixed order.
   const txRoot = folders.find((f) => f.name === TRANSACTIONS);
-  const txKids = folders
-    .filter((f) => f.name.startsWith(`${TRANSACTIONS}/`) && !f.name.slice(TRANSACTIONS.length + 1).includes('/'))
-    .sort((a, b) => txRank(a.name) - txRank(b.name) || a.name.localeCompare(b.name));
+  // Root first, then its kinds in their fixed order, then anything deeper.
+  const txFolders = folders
+    .filter((f) => f.name === TRANSACTIONS || f.name.startsWith(`${TRANSACTIONS}/`))
+    .sort((a, b) => depthOf(a.name) - depthOf(b.name) || txRank(a.name) - txRank(b.name) || a.name.localeCompare(b.name));
   const isTx = (f: Folder) => f.name === TRANSACTIONS || f.name.startsWith(`${TRANSACTIONS}/`);
   const own = folders.filter((f) => !f.name.startsWith(JUNK_PREFIX) && f.name !== 'Junk' && f !== codes && !isTx(f));
   const junk = folders.filter((f) => f.name.startsWith(JUNK_PREFIX));
@@ -111,6 +112,9 @@ export function Sidebar({
         <nav className="nav" aria-label="Mail">
           {item('important', 'Important', 'inbox', counts?.important_unread)}
           {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'Moves to Junk after 3 days', codes)}
+          {txRoot && (
+            <FolderTree folders={txFolders} route={route} onNavigate={onNavigate} storageKey="closedTransactions" />
+          )}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
         </nav>
@@ -125,13 +129,6 @@ export function Sidebar({
           />
           <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} inTree />
         </NavGroup>
-
-        {txRoot && (
-          <NavGroup label="Transactions" storageKey="transactions">
-            {item(folderRoute(txRoot.id), 'All transactions', 'wallet', undefined, undefined, txRoot)}
-            {txKids.map((f) => item(folderRoute(f.id), f.name.slice(TRANSACTIONS.length + 1), 'folder', f.unread_count, undefined, f))}
-          </NavGroup>
-        )}
 
         {plain.length > 0 && (
           <NavGroup label="Folders" storageKey="folders">
@@ -154,6 +151,7 @@ export function Sidebar({
 
 const TRANSACTIONS = 'Transactions';
 const TX_ORDER = ['UPI', 'Debit Cards', 'Credit Cards', 'Bank Transfers', 'Others'];
+const depthOf = (name: string) => name.split('/').length;
 const txRank = (name: string) => {
   const i = TX_ORDER.indexOf(name.slice(TRANSACTIONS.length + 1));
   return i < 0 ? TX_ORDER.length : i;
