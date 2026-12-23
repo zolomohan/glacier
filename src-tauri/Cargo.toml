@@ -18,7 +18,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["macos-private-api"] }
+# 2.13 or newer: its tao lets an exception raised inside AppKit pass back to
+# AppKit, which carries on. Older ones closed the app, as when macOS 27's
+# writing panel failed under the pointer.
+tauri = { version = "2.13", features = ["macos-private-api"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
