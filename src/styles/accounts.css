@@ -1,0 +1,75 @@
+/* =================================================================
+   Accounts: their pictures, and the screens that add one.
+   ================================================================= */
+
+.account-avatar { display: grid; place-items: center; flex-shrink: 0; overflow: hidden; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-weight: 600; line-height: 1; letter-spacing: 0; user-select: none; }
+.account-avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+.account-picture { position: relative; display: block; flex-shrink: 0; border-radius: 50%; }
+.account-picture input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 0; }
+.account-picture-edit { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 50%; background: lch(0 0 0 / 0.5); color: #fff; opacity: 0; transition: opacity var(--fast) var(--ease); }
+.account-picture:is(:hover, :focus-within) .account-picture-edit { opacity: 1; }
+.account-picture:has(:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
+
+.account-row { display: flex; align-items: center; gap: var(--s-6); }
+.account-row strong, .account-row p { overflow: hidden; text-overflow: ellipsis; }
+
+/* An icon in a menu, as wide as the pictures above it. */
+.menu-art { display: grid; place-items: center; width: 20px; color: var(--ink-2); }
+
+/* ------------------------------------------------- adding an account */
+.onboard { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; overflow: hidden; background: radial-gradient(ellipse 60% 55% at 50% 42%, color-mix(in srgb, var(--accent) 13%, var(--panel)), var(--bg)); }
+.onboard-sky { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--ink); opacity: 0.07; pointer-events: none; -webkit-mask-image: radial-gradient(circle, transparent 18%, #000 60%); mask-image: radial-gradient(circle, transparent 18%, #000 60%); }
+.onboard-back, .onboard-close { position: absolute; z-index: 6; top: 44px; }
+.onboard-back { left: 20px; }
+.onboard-close { right: 20px; }
+
+.onboard-step, .onboard-step form { display: flex; flex-direction: column; align-items: center; gap: var(--s-7); text-align: center; }
+.onboard-step { position: relative; width: min(380px, calc(100vw - 48px)); }
+.onboard-step form { width: 100%; }
+.onboard-mark { margin-bottom: 4px; color: var(--ink-strong); }
+.onboard-step h1 { margin-top: 8px; font-size: 26px; line-height: 32px; font-weight: var(--weight-medium); letter-spacing: -0.4px; color: var(--ink-strong); }
+.onboard-step p { margin: -8px 0 0; font-size: var(--text-md); line-height: 22px; color: var(--ink-2); }
+.onboard-step .btn { margin-top: 4px; }
+.onboard-step .input { height: 44px; background: var(--surface); font-size: var(--text-md); text-align: center; user-select: text; }
+.onboard-step small { display: flex; align-items: center; gap: var(--s-3); font-size: var(--text-xs); color: var(--ink-2); }
+.onboard-step .onboard-problem { margin: 0; font-size: var(--text-sm); line-height: 19px; color: var(--red); overflow-wrap: anywhere; }
+
+.onboard-providers { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-6); width: 100%; margin-top: 12px; }
+.onboard-choice { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 28px 16px 20px; border: var(--hairline) solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow-low); font-size: var(--text-md); font-weight: var(--weight-medium); color: var(--ink-strong); cursor: default; transition: transform var(--base) var(--ease-out), border-color var(--base) var(--ease), background var(--base) var(--ease); }
+.onboard-choice:hover { transform: translateY(-3px); border-color: var(--line-strong); background: var(--surface-2); }
+.onboard-choice:active { transform: scale(0.98); }
+.onboard-choice:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+
+/* White in both themes: the logos are drawn for it. */
+.onboard-logo { display: grid; place-items: center; flex-shrink: 0; border-radius: 15px; background: #fff; color: #111217; box-shadow: 0 0 0 0.5px lch(0 0 0 / 0.12), 0 6px 18px lch(0 0 0 / 0.16); }
+
+.onboard-link { display: flex; align-items: center; gap: 9px; }
+.onboard-link i { width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
+.onboard-link i:first-of-type { margin-left: 7px; }
+.onboard-link i:last-of-type { margin-right: 7px; }
+.onboard-link.is-active i { animation: onboard-pass 1.2s var(--ease) infinite; }
+.onboard-link i:nth-of-type(2) { animation-delay: 0.15s !important; }
+.onboard-link i:nth-of-type(3) { animation-delay: 0.3s !important; }
+.onboard-link i:nth-of-type(4) { animation-delay: 0.45s !important; }
+@keyframes onboard-pass { 0%, 60%, 100% { background: var(--line-strong); transform: none; } 25% { background: var(--accent); transform: scale(1.5); } }
+
+.onboard-steps { display: flex; flex-direction: column; width: 100%; margin: 0; padding: 0 16px; border: var(--hairline) solid var(--line); border-radius: var(--r-xl); background: var(--surface); list-style: none; counter-reset: step; text-align: left; font-size: var(--text-sm); color: var(--ink); }
+.onboard-steps li { display: flex; align-items: center; gap: var(--s-5); min-height: 40px; counter-increment: step; }
+.onboard-steps li + li { border-top: var(--hairline) solid var(--line-soft); }
+.onboard-steps li::before { content: counter(step); width: 12px; font-size: var(--text-xs); font-weight: var(--weight-strong); color: var(--ink-3); }
+.onboard-steps span, .onboard-steps button { display: flex; align-items: center; gap: 4px; }
+.onboard-steps button { padding: 0; font: inherit; font-weight: var(--weight-medium); color: var(--ink-strong); cursor: pointer; }
+.onboard-steps button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.onboard-steps svg { flex-shrink: 0; color: var(--ink-3); }
+
+.onboard-done { position: relative; }
+.onboard-done .account-avatar { box-shadow: 0 0 0 5px var(--panel), 0 0 0 6px var(--line), 0 14px 40px lch(0 0 0 / 0.25); }
+.onboard-done > i { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 30px; height: 30px; border: 3px solid var(--panel); border-radius: 50%; background: var(--green); color: #fff; pointer-events: none; }
+
+/* A short window: the form matters more than the picture over it. */
+@media (max-height: 660px) { .onboard-step form .onboard-link { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .onboard-link.is-active i { animation: none; background: var(--accent); }
+  .onboard-choice:hover, .onboard-choice:active { transform: none; }
+}

@@ -1,5 +1,5 @@
 import type {
-  AccountInfo, AiInfo, Category, ChatProgress, ChatReply, Counts, EmailRow, Folder, MessageBody, MessageSummary,
+  AccountInfo, AiInfo, BulkChange, Category, ChatProgress, ChatReply, Counts, EmailRow, Folder, MessageBody, MessageSummary,
   SavedChat, SmartRule, View,
 } from '../lib/api';
 
@@ -96,7 +96,9 @@ const person = (email: string, provider: AccountInfo['provider'], display_name: 
   unread: 0,
   needs_sign_in: false,
 });
-let accounts: AccountInfo[] = [person(SAMPLE, 'gmail', 'Sample Mail'), person(CLOUD, 'icloud', null)];
+/** A made-up face. */
+const FACE = `data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' fill='#f2b48a'/><circle cx='20' cy='16' r='7.5' fill='#5b3a29'/><circle cx='20' cy='17.5' r='6' fill='#ffe0c7'/><path d='M6 40c0-9 6-14 14-14s14 5 14 14' fill='#2f6f73'/></svg>")}`;
+let accounts: AccountInfo[] = [{ ...person(SAMPLE, 'gmail', 'Sample Mail'), picture_url: FACE }, person(CLOUD, 'icloud', null)];
 let active: string | null = SAMPLE;
 // `?accounts=none` starts at the welcome screen, `?expired` with a sign-in that ran out.
 const asked = new URLSearchParams(window.location.search);
@@ -313,7 +315,12 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
     if (password === 'wrong') throw new Error(`iCloud didn't accept the password for ${email}. It has to be an app-specific password, not your Apple Account password.`);
     return open(person(email, 'icloud', null));
   },
-  connect_account: () => open(person(SAMPLE, 'gmail', 'Sample Mail')),
+  connect_account: async () => {
+    await wait(asked.has('slow') ? 60_000 : 2500);
+    return open({ ...person(accounts.length ? 'studio@sample.example' : SAMPLE, 'gmail', 'Sample Mail'), picture_url: FACE });
+  },
+  cancel_connect: () => undefined,
+  set_account_picture: ({ email, picture }) => void Object.assign(accounts.find((a) => a.email === email) ?? {}, { picture_url: picture }),
   disconnect_account: ({ email }) => {
     accounts = accounts.filter((a) => a.email !== email);
     if (active === email) active = accounts[0]?.email ?? null;
@@ -355,6 +362,17 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   trash_message: ({ messageId }) => patch(messageId, { place: 'trash' }),
   set_read: ({ messageId, read }) => patch(messageId, { is_unread: !read }),
   set_starred: ({ messageId, starred }) => patch(messageId, { is_starred: starred }),
+  change_messages: ({ messageIds, change }) => {
+    const to: Record<BulkChange, Partial<Mail>> = {
+      archive: { place: 'archive' },
+      trash: { place: 'trash' },
+      read: { is_unread: false },
+      unread: { is_unread: true },
+      star: { is_starred: true },
+      unstar: { is_starred: false },
+    };
+    for (const id of messageIds) patch(id, to[change as BulkChange]);
+  },
   set_category: ({ messageId, category }) => {
     patch(messageId, { ai_category: category });
     return { sender: find(messageId)?.sender_email ?? '', times: 1 };

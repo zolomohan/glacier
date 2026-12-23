@@ -145,7 +145,7 @@ Use it for any question about what's in the mailbox. Combine filters freely.",
                     "from": { "type": "string", "description": "Part of the sender's name, address or domain." },
                     "text": { "type": "string", "description": "Words to find in the subject or preview." },
                     "since_days": { "type": "integer", "description": "Only mail received in the last N days." },
-                    "folder": { "type": "string", "description": "Only mail in this folder or Junk section, by its full name from list_folders (e.g. \"Flights\" or \"Junk/Marketing\"). Overrides box." },
+                    "folder": { "type": "string", "description": "Only mail in this folder (its subfolders included) or Junk section, by its full name from list_folders (e.g. \"Flights\" or \"Junk/Marketing\"). Overrides box." },
                     "limit": { "type": "integer", "description": "At most this many (default 20, max 50)." },
                     "offset": { "type": "integer", "description": "Skip this many, to page through a long result." }
                 },
@@ -409,15 +409,11 @@ pub fn find_emails(db: &Db, scope: &Scope, input: &Value) -> Result<Value> {
             // label ids repeat from one Gmail account to the next.
             let mut places = Vec::new();
             for a in &covered {
-                let Some((folder_id, label_id)) = db.folder_named(a.id, name).map_err(|e| e.to_string())? else {
+                let Some((folder_id, _)) = db.folder_named(a.id, name).map_err(|e| e.to_string())? else {
                     continue;
                 };
-                args.push(Box::new(format!("%\"{label_id}\"%")));
-                places.push(format!(
-                    "(m.account_id = {} AND (m.folder_id = {folder_id} OR m.label_ids LIKE ?{}))",
-                    a.id,
-                    args.len()
-                ));
+                let inside = db.in_folder(a.id, folder_id).map_err(|e| e.to_string())?;
+                places.push(format!("(m.account_id = {} AND {inside})", a.id));
             }
             if places.is_empty() {
                 return Err(format!("There's no folder called {name}. list_folders shows them."));
@@ -1240,8 +1236,10 @@ Working across accounts:
 - Lookups cover every account unless you pass account. Do that unless the user names one: \"my inbox\" or \"my flights\" means all of their accounts, not only the one on screen.
 - Each email says which account it's in. When an answer draws on more than one account, say which account each thing came from.
 - Changes to emails happen in the account each email is in, and a reply is sent from the account that received the email. One call can cover emails from several accounts.
+- Folders the user picked are in {}, so pass that account when you look in them. Emails they picked can be in any account: their ids say which.
 - Folders, Junk sections, sender rules and blocks belong to one account. When the matches for a new folder are in several accounts, call create_smart_folder once for each of those accounts. file_emails files each email into its own account's folder of that name, which has to exist there.",
-        list.join("\n")
+        list.join("\n"),
+        home.email
     )
 }
 
@@ -1254,6 +1252,7 @@ Every new email is triaged by Claude one of two ways: important (stays in the in
 
 How to work:
 - A message may come with a block headed \"Emails the user picked:\": emails they selected in the app, one per line, id first. \"This\" and \"these\" mean those emails.
+- It may also come with a block headed \"Folders the user picked:\": folders they dragged in, one full name per line. The question is about the mail in them, so look there with find_emails's folder, and page through all of it when the answer needs every email.
 - Read attachments with open_attachment when the answer may be in them (a ticket's seat, an invoice's total, a contract's terms). read_email lists them.
 - Look things up before answering. Never guess what's in the mailbox. Read an email with read_email when its preview isn't enough.
 - Lead with what needs the user: who wrote, what they want, by when. Group and summarise; don't list every email unless asked. Never show an email's id as text.
@@ -1934,6 +1933,20 @@ mod tests {
         assert!(tool("archive_emails")["input_schema"]["properties"]["account"].is_null());
         let prompt = system_prompt(&scope);
         assert!(prompt.contains("me@gmail.com (Gmail, on screen now") && prompt.contains("me@icloud.com (iCloud Mail"));
+    }
+
+    #[test]
+    fn a_folder_is_searched_with_its_subfolders() {
+        let (db, account) = seeded();
+        let scope = Scope::all(&db, account).unwrap();
+        db.upsert_folder(account, "Receipts", "Label_2").unwrap();
+        let uber = db.upsert_folder(account, "Receipts/Uber", "Label_3").unwrap();
+        db.set_message_folder(account, "m2", Some(uber)).unwrap();
+        for folder in ["Receipts", "Receipts/Uber"] {
+            let v = find_emails(&db, &scope, &json!({ "about": "x", "folder": folder })).unwrap();
+            assert_eq!(v["total"], 1, "{folder}");
+            assert_eq!(v["emails"][0]["subject"], "Your receipt");
+        }
     }
 
     #[test]

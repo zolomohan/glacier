@@ -39,6 +39,8 @@ export function Reader({
   onDiscard,
   onAskAttachment,
   onClose,
+  replyNow = false,
+  onReplying,
 }: {
   email: ReaderEmail;
   /** It has left the screen it was on (archived, trashed, moved). */
@@ -50,6 +52,9 @@ export function Reader({
   /** Hands the email to the chat with a question about one attachment. */
   onAskAttachment?: (email: ReaderEmail, filename: string) => void;
   onClose?: () => void;
+  /** Opened to be answered: the reply is up as soon as it is. */
+  replyNow?: boolean;
+  onReplying?: () => void;
 }) {
   const [opening, setOpening] = useState<string | null>(null);
   const [body, setBody] = useState<MessageBody | null>(null);
@@ -76,6 +81,14 @@ export function Reader({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [email.id]);
+
+  // After the effect above, which puts away the last email's reply.
+  useEffect(() => {
+    if (!replyNow) return;
+    setReplying(true);
+    onReplying?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [replyNow, email.id]);
 
   const act = async (what: () => Promise<unknown>, done: string, gone = true) => {
     try {

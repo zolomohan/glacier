@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Icon } from './Icon';
 import { Button } from './ui';
 import { Answer, PendingCard } from './ChatParts';
-import { SelectionChip } from './Composer';
+import { SelectionChips } from './Composer';
 import { EmailLinks } from './ChatMarkdown';
 import { decide, decideAll, turns, useChat, type Selection } from '../lib/chat';
 import { ease } from '../lib/motion';
@@ -61,7 +61,7 @@ export function Conversation({
           </div>
         ))}
 
-        {chat.asking && <Question text={chat.asking} selected={chat.askingSelection?.emails ?? []} />}
+        {chat.asking && <Question text={chat.asking} selected={chat.askingSelection} />}
         {chat.live && <Answer parts={chat.live} live onOpenEmail={onOpenEmail} />}
 
         <AnimatePresence>
@@ -115,12 +115,12 @@ export function Conversation({
   );
 }
 
-function Question({ text, selected }: { text: string; selected: Selection['emails'] }) {
+function Question({ text, selected }: { text: string; selected: Selection | null }) {
   return (
     <div className="ask-q">
-      {selected.length > 0 && (
+      {selected && selected.emails.length + selected.folders.length > 0 && (
         <div className="ask-q-files">
-          <SelectionChip selection={{ emails: selected }} />
+          <SelectionChips selection={selected} />
         </div>
       )}
       {text && <div className="ask-q-bubble">{text}</div>}

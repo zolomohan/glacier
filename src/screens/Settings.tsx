@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
+import { AccountPicture } from '../components/Avatar';
 import { Icon } from '../components/Icon';
 import { FolderPath } from '../components/FolderPath';
 import { Button, Confirm, Segmented, TextInput } from '../components/ui';
-import { api, errorText, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type Provider, type SmartRule } from '../lib/api';
+import { api, errorText, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type SmartRule } from '../lib/api';
 import { toast, toastError } from '../lib/toasts';
 
 export type Section = 'claude' | 'folders' | 'account' | 'appearance';
@@ -32,6 +33,7 @@ export function Settings({
   onDisconnect,
   onAdd,
   onSignIn,
+  onPicture,
   theme,
   onTheme,
   onRulesChanged,
@@ -43,8 +45,10 @@ export function Settings({
   onAiChanged: () => Promise<void>;
   accounts: AccountInfo[];
   onDisconnect: (account: AccountInfo) => void;
-  onAdd: (provider: Provider) => void;
+  onAdd: () => void;
   onSignIn: (account: AccountInfo) => void;
+  /** An account was given a new picture. */
+  onPicture: () => void;
   theme: 'light' | 'dark';
   onTheme: (t: 'light' | 'dark') => void;
   onRulesChanged: () => void;
@@ -108,7 +112,7 @@ export function Settings({
               {section === 'claude' && <ClaudePanel ai={ai} onChanged={onAiChanged} />}
               {section === 'folders' && <FoldersPanel onChanged={onRulesChanged} />}
               {section === 'account' && (
-                <AccountPanel accounts={accounts} onDisconnect={onDisconnect} onAdd={onAdd} onSignIn={onSignIn} />
+                <AccountPanel accounts={accounts} onDisconnect={onDisconnect} onAdd={onAdd} onSignIn={onSignIn} onPicture={onPicture} />
               )}
               {section === 'appearance' && (
                 <Group>
@@ -409,47 +413,43 @@ function AccountPanel({
   onDisconnect,
   onAdd,
   onSignIn,
+  onPicture,
 }: {
   accounts: AccountInfo[];
   onDisconnect: (account: AccountInfo) => void;
-  onAdd: (provider: Provider) => void;
+  onAdd: () => void;
   onSignIn: (account: AccountInfo) => void;
+  onPicture: () => void;
 }) {
   const [leaving, setLeaving] = useState<AccountInfo | null>(null);
   return (
     <>
       <Group>
         {accounts.map((a) => (
-          <Row
-            key={a.email}
-            title={
-              <>
-                <Icon name={a.provider === 'icloud' ? 'cloud' : 'mail'} size={14} /> {a.email}
-              </>
-            }
-            action={
-              <div className="ai-settings-actions">
-                {a.needs_sign_in && (
-                  <Button tone="primary" onClick={() => onSignIn(a)}>
-                    Sign in
-                  </Button>
-                )}
-                <Button tone="ghost" onClick={() => setLeaving(a)}>
-                  Disconnect
-                </Button>
+          <div className="data-row" key={a.email}>
+            <div className="account-row">
+              <AccountPicture account={a} size={32} onChanged={onPicture} />
+              <div>
+                <strong>{a.email}</strong>
+                <p>{a.needs_sign_in ? 'Signed out' : PROVIDER_NAME[a.provider]}</p>
               </div>
-            }
-          >
-            {[PROVIDER_NAME[a.provider], a.display_name, a.needs_sign_in && 'Needs you to sign in again'].filter(Boolean).join(' · ')}
-          </Row>
+            </div>
+            <div className="ai-settings-actions">
+              {a.needs_sign_in && (
+                <Button tone="primary" onClick={() => onSignIn(a)}>
+                  Sign in
+                </Button>
+              )}
+              <Button tone="ghost" onClick={() => setLeaving(a)}>
+                Disconnect
+              </Button>
+            </div>
+          </div>
         ))}
       </Group>
       <div className="settings-add">
-        <Button icon="plus" onClick={() => onAdd('gmail')}>
-          Add Gmail
-        </Button>
-        <Button icon="plus" onClick={() => onAdd('icloud')}>
-          Add iCloud
+        <Button icon="plus" onClick={onAdd}>
+          Add account
         </Button>
       </div>
       <Confirm
@@ -463,8 +463,7 @@ function AccountPanel({
           setLeaving(null);
         }}
       >
-        pgeon forgets this account on this Mac, its saved chats included. Your mail in{' '}
-        {leaving && PROVIDER_NAME[leaving.provider]} is left as it is.
+        This removes the account and its saved chats from this Mac. Your mail in {leaving && PROVIDER_NAME[leaving.provider]} stays.
       </Confirm>
     </>
   );

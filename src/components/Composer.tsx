@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { Icon } from './Icon';
 import { MenuList, Popover } from './Popover';
 import {
-  ask, dropSelection, isAutoKey, pickEmails, setAutoMode, setDraft, stop, takeReturned, toggleAutoMode, useAutoMode,
-  useChat, type Selection,
+  addToSelection, ask, dropFromSelection, folderLabel, isAutoKey, selectionLabel, setAutoMode, setDraft, stop,
+  takeReturned, toggleAutoMode, useAutoMode, useChat, type Selection,
 } from '../lib/chat';
 import { api, errorText, modelName, when, type AiInfo, type MessageSummary } from '../lib/api';
 import { toastError } from '../lib/toasts';
@@ -96,7 +96,7 @@ export function Composer({
     >
       {chat.selection && (
         <div className="composer-attached">
-          <SelectionChip selection={chat.selection} onRemove={dropSelection} />
+          <SelectionChips selection={chat.selection} onRemove={dropFromSelection} />
         </div>
       )}
       <textarea
@@ -274,7 +274,9 @@ function EmailPicker({ disabled }: { disabled: boolean }) {
             label: `${m.sender_name || m.sender_email}: ${m.subject || '(no subject)'}`,
             detail: when(m.received_at),
             run: () =>
-              pickEmails([{ id: m.gmail_message_id, from: m.sender_name || m.sender_email, subject: m.subject ?? '' }]),
+              addToSelection({
+                emails: [{ id: m.gmail_message_id, from: m.sender_name || m.sender_email, subject: m.subject ?? '' }],
+              }),
           }))}
         />
       </Popover>
@@ -282,16 +284,34 @@ function EmailPicker({ disabled }: { disabled: boolean }) {
   );
 }
 
-export function SelectionChip({ selection, onRemove }: { selection: Selection; onRemove?: () => void }) {
-  const first = selection.emails[0];
-  const label =
-    selection.emails.length === 1 ? `${first.from}: ${first.subject || '(no subject)'}` : `${selection.emails.length} emails`;
+/** What a question is about: one chip for the emails, and one a folder. */
+export function SelectionChips({
+  selection,
+  onRemove,
+}: {
+  selection: Selection;
+  onRemove?: (what: 'emails' | { folder: string }) => void;
+}) {
+  const { emails, folders } = selection;
+  return (
+    <>
+      {emails.length > 0 && (
+        <Chip icon="mail" label={selectionLabel({ emails, folders: [] })} onRemove={onRemove && (() => onRemove('emails'))} />
+      )}
+      {folders.map((f) => (
+        <Chip key={f} icon="folder" label={folderLabel(f)} onRemove={onRemove && (() => onRemove({ folder: f }))} />
+      ))}
+    </>
+  );
+}
+
+function Chip({ icon, label, onRemove }: { icon: string; label: string; onRemove?: () => void }) {
   return (
     <span className="ask-file" title={label}>
-      <Icon name="mail" size={13} />
+      <Icon name={icon} size={13} />
       <span className="ask-file-name">{label}</span>
       {onRemove && (
-        <button type="button" onClick={onRemove} aria-label="Remove">
+        <button type="button" onClick={onRemove} aria-label={`Remove ${label}`}>
           <Icon name="x" size={12} strokeWidth={2.4} />
         </button>
       )}

@@ -44,6 +44,18 @@
 }
 .mail-row:hover { background: var(--row-hover); }
 .mail-row.is-active { background: var(--surface-3); }
+.mail-row.is-pointed-at { background: var(--row-hover); box-shadow: inset 0 0 0 1px var(--line); }
+.mail-row.is-picked { border-radius: 0; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+/* A run of picked rows reads as one block. */
+.mail-row.is-picked:not(.is-picked + .mail-row) { border-radius: var(--r-md) var(--r-md) 0 0; }
+.mail-row.is-picked:not(:has(+ .is-picked)) { border-bottom-left-radius: var(--r-md); border-bottom-right-radius: var(--r-md); }
+/* The picture is a tick box: pointed at it offers one, picked it wears it. */
+.mail-row-pick { position: relative; flex-shrink: 0; border-radius: 50%; }
+.mail-row-pick > svg { position: absolute; inset: 0; margin: auto; opacity: 0; }
+.mail-row-pick:hover .avatar { filter: brightness(0.35) saturate(0.4); color: transparent !important; }
+.mail-row-pick:hover > svg { color: #fff; opacity: 0.85; }
+.mail-row.is-picked .avatar { background: var(--accent) !important; color: transparent !important; filter: none; }
+.mail-row.is-picked .mail-row-pick > svg { color: var(--on-accent); opacity: 1; }
 .mail-row-text { display: flex; flex-direction: column; gap: var(--s-1); flex: 1; min-width: 0; }
 .mail-row-top, .mail-row-foot { display: flex; align-items: center; min-width: 0; }
 .mail-row-top { height: 18px; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--ink-2); }
@@ -61,7 +73,10 @@
 .mail-row-skeleton { height: 51px; border-radius: var(--r-md); background: var(--surface-2); animation: mail-pulse 1.2s ease-in-out infinite; }
 @keyframes mail-pulse { 50% { opacity: 0.5; } }
 
-.mail-reader-pane { min-width: 0; min-height: 0; }
+.mail-reader-pane { position: relative; min-width: 0; min-height: 0; }
+.mail-picked { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 16px; background: linear-gradient(var(--panel), var(--panel-end)); color: var(--ink-2); }
+.mail-picked > svg { color: var(--ink); }
+.mail-picked-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-3); }
 .reader-empty { display: grid; place-content: center; justify-items: center; gap: 24px; height: 100%; color: var(--ink-2); }
 .reader-empty svg { color: var(--ink); }
 
@@ -126,12 +141,6 @@
 .spacer { flex: 1; }
 
 /* ------------------------------------------------------------ welcome */
-.welcome-screen { position: relative; display: grid; place-items: center; height: 100%; background: linear-gradient(var(--panel), var(--panel-end)); }
-.welcome-card { display: flex; flex-direction: column; align-items: center; gap: var(--s-7); max-width: 400px; padding: 24px; text-align: center; }
-.welcome-card h1 { font-size: var(--text-xl); font-weight: var(--weight-medium); letter-spacing: -0.16px; color: var(--ink-strong); }
-.welcome-card p { font-size: var(--text-md); line-height: 24px; color: var(--ink-2); }
-.welcome-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-4); }
-.welcome-card small { font-size: var(--text-xs); color: var(--ink-2); }
 
 /* Measured by the room mail has, which the agent's sidebar can take from. */
 @container mail (max-width: 900px) { .mailbox { grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); } }

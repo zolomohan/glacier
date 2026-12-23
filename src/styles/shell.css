@@ -120,20 +120,7 @@
 }
 .account:hover, .account.is-open { background: var(--surface-3); }
 .account > svg { flex-shrink: 0; color: var(--ink-2); }
-.account-mark {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--r-sm);
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-.account-mark { position: relative; }
+.account-mark { position: relative; flex-shrink: 0; }
 /* Something is waiting in another account. */
 .account-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border: 1.5px solid var(--bg, var(--panel)); border-radius: 50%; background: var(--red); }
 .account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

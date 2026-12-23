@@ -41,6 +41,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::connect_account,
             commands::connect_icloud,
+            commands::cancel_connect,
+            commands::set_account_picture,
             commands::disconnect_account,
             commands::list_accounts,
             commands::switch_account,
@@ -73,6 +75,7 @@ pub fn run() {
             commands::mark_spam,
             commands::set_read,
             commands::set_starred,
+            commands::change_messages,
             commands::reply,
             commands::clean_spam,
             commands::get_gatekeeper_mode,

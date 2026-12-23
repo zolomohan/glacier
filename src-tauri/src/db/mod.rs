@@ -754,7 +754,7 @@ impl Db {
     /// of truth (§6); `folder_id` is this app's own note of what it did.
     ///
     /// A folder also holds its subfolders' mail: Receipts shows Receipts/Uber.
-    fn in_folder(&self, account_id: i64, folder_id: i64) -> Result<String> {
+    pub fn in_folder(&self, account_id: i64, folder_id: i64) -> Result<String> {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.gmail_label_id FROM folders f JOIN folders c
                ON c.account_id = f.account_id AND (c.id = f.id OR c.name LIKE f.name || '/%')

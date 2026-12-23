@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { AnimatePresence, motion } from 'motion/react';
 import { Sidebar, folderOf, type Route } from './components/Sidebar';
 import { Toasts } from './components/Toasts';
 import { Icon } from './components/Icon';
 import { Button } from './components/ui';
-import { Mark } from './components/Mark';
 import { Splash } from './components/Splash';
-import { ConnectIcloud } from './components/ConnectIcloud';
+import { AddAccount, type Adding } from './components/AddAccount';
 import { AgentGrip, useAgentWidth } from './components/AgentGrip';
 import { SidebarControl } from './components/Shell';
 import { EmailDrag } from './components/EmailDrag';
@@ -16,8 +15,8 @@ import type { ReaderEmail } from './components/Reader';
 import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
-import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type Provider, type SmartRule, type SyncProgress } from './lib/api';
-import { addEmail, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
+import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
+import { addToSelection, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
 import { setEmailDrop } from './lib/dragEmail';
 import { useMediaQuery } from './lib/media';
 import { ease } from './lib/motion';
@@ -67,15 +66,43 @@ const fromRow = (e: EmailRow): ReaderEmail => ({
 
 export default function App() {
   const [booted, setBooted] = useState(false);
+  const [adding, setAdding] = useState<Adding | null>(null);
+  const [anyone, setAnyone] = useState(false);
+  const connected = useRef<(a: AccountInfo) => void>(() => {});
   return (
     <>
-      <Main booted={booted} onBooted={() => setBooted(true)} />
+      <Main
+        booted={booted}
+        onBooted={() => setBooted(true)}
+        adding={adding !== null}
+        onAdd={setAdding}
+        onAnyone={setAnyone}
+        connected={connected}
+      />
+      <AddAccount adding={adding} first={!anyone} onClose={() => setAdding(null)} onConnected={(a) => connected.current(a)} />
       <Splash ready={booted} />
     </>
   );
 }
 
-function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
+function Main({
+  booted,
+  onBooted,
+  adding,
+  onAdd,
+  onAnyone,
+  connected,
+}: {
+  booted: boolean;
+  onBooted: () => void;
+  /** The screens that add an account are over this one. */
+  adding: boolean;
+  onAdd: (adding: Adding) => void;
+  /** Whether there's an account at all. */
+  onAnyone: (anyone: boolean) => void;
+  /** Set here to what takes in an account that has just signed in. */
+  connected: MutableRefObject<(account: AccountInfo) => void>;
+}) {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [ai, setAi] = useState<AiInfo | null>(null);
@@ -88,9 +115,6 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
   const [syncingAll, setSyncingAll] = useState<string[]>([]);
   const [progressAll, setProgressAll] = useState<Record<string, SyncProgress>>({});
   const [refreshKey, setRefreshKey] = useState(0);
-  const [connecting, setConnecting] = useState(false);
-  /** The iCloud sign-in, for a new account or for one that's here already. */
-  const [icloud, setIcloud] = useState<{ email?: string } | null>(null);
   /** An email opened from the chat, to read where mail is read. */
   const [peek, setPeek] = useState<ReaderEmail | null>(null);
   const [settings, setSettings] = useState<Section | null>(null);
@@ -295,7 +319,7 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
   // ⌘K opens a fresh chat from anywhere, ⌘, the settings, / the search,
   // and [ and ] put the left and right sidebars away or bring them back.
   useEffect(() => {
-    if (!account) return;
+    if (!account || adding) return;
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const act =
@@ -314,27 +338,27 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [account, settings, drawerOpen, toggleSidebar, over, agentShown]);
+  }, [account, adding, settings, drawerOpen, toggleSidebar, over, agentShown]);
 
-  /** Hands the email to the chat that's open beside it, or to a new one
+  /** Hands emails to the chat that's open beside it, or to a new one
    *  when the agent was put away. */
-  const askAbout = (email: ReaderEmail) => {
-    const picked = [{ id: email.id, from: email.fromName || email.from, subject: email.subject ?? '' }];
+  const askAbout = (emails: ReaderEmail[]) => {
+    const picked = emails.map((e) => ({ id: e.id, from: e.fromName || e.from, subject: e.subject ?? '' }));
     if (agentShown) pickEmails(picked);
     else bringEmails(picked);
     showAgent();
   };
 
-  // An email dragged onto the agent joins the chat that's open.
+  // Emails and folders dragged onto the agent join the chat that's open.
   useEffect(() =>
-    setEmailDrop((email) => {
-      addEmail(email);
+    setEmailDrop((carried) => {
+      addToSelection(carried);
       showAgent();
     }),
   );
 
   const askAttachment = (email: ReaderEmail, filename: string) => {
-    askAbout(email);
+    askAbout([email]);
     prefill(`What's in ${filename}?`);
   };
 
@@ -353,10 +377,12 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
     }
   };
 
-  const discard = (email: ReaderEmail) => {
-    bringEmails([{ id: email.id, from: email.fromName ? `${email.fromName} <${email.from}>` : email.from, subject: email.subject ?? '' }]);
+  const discard = (emails: ReaderEmail[]) => {
+    bringEmails(
+      emails.map((e) => ({ id: e.id, from: e.fromName ? `${e.fromName} <${e.from}>` : e.from, subject: e.subject ?? '' })),
+    );
     showAgent();
-    void ask(DISCARD);
+    void ask(emails.length > 1 ? DISCARD.replace('like this', 'like these') : DISCARD);
   };
 
   /** Puts another account on screen: its mail, its folders, its chats. */
@@ -380,24 +406,11 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
   };
 
   /** A new account, or one just signed in to again. */
-  const connected = (a: AccountInfo) => {
-    setIcloud(null);
+  connected.current = (a: AccountInfo) => {
     setSettings(null);
     show(a);
     void loadAccounts();
     void sync(a);
-  };
-
-  const connect = async (provider: Provider, email?: string) => {
-    if (provider === 'icloud') return setIcloud({ email });
-    setConnecting(true);
-    try {
-      connected(await api.connectAccount());
-    } catch (e) {
-      toastError(errorText(e));
-    } finally {
-      setConnecting(false);
-    }
   };
 
   const disconnect = async (gone: AccountInfo) => {
@@ -414,19 +427,19 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
     }
   };
 
-  const signIn = (
-    <ConnectIcloud open={icloud !== null} email={icloud?.email} onClose={() => setIcloud(null)} onConnected={connected} />
-  );
+  // A picture may have been chosen there.
+  useEffect(() => {
+    if (!adding && onScreen.current) void loadAccounts();
+  }, [adding, loadAccounts]);
 
-  if (!booted) return <div className="boot" />;
-  if (!account) {
-    return (
-      <>
-        <Welcome onConnect={(p) => void connect(p)} connecting={connecting} />
-        {signIn}
-      </>
-    );
-  }
+  // With no account there is nothing to show but how to add one.
+  const anyone = account !== null;
+  useEffect(() => {
+    onAnyone(anyone);
+    if (booted && !anyone) onAdd({});
+  }, [booted, anyone, onAdd, onAnyone]);
+
+  if (!booted || !account) return <div className="boot" />;
 
   const syncing = syncingAll.includes(account.email);
   const progress = progressAll[account.email];
@@ -442,7 +455,7 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
       account={account}
       accounts={accounts}
       onSwitch={(a) => void switchTo(a)}
-      onAdd={(p) => void connect(p)}
+      onAdd={() => onAdd({})}
       counts={counts}
       folders={folders}
       rules={rules}
@@ -481,8 +494,8 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
                 <div className="sign-in-bar" role="status">
                   <Icon name="alert-circle" size={14} strokeWidth={2.2} />
                   <p>Sign in to {PROVIDER_NAME[account.provider]} again to get new mail</p>
-                  <Button tone="primary" size="sm" onClick={() => void connect(account.provider, account.email)} disabled={connecting}>
-                    {connecting ? 'Waiting for Google…' : 'Sign in'}
+                  <Button tone="primary" size="sm" onClick={() => onAdd({ again: account })}>
+                    Sign in
                   </Button>
                 </div>
               )}
@@ -564,13 +577,13 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
           onAiChanged={loadAi}
           accounts={accounts}
           onDisconnect={(a) => void disconnect(a)}
-          onAdd={(p) => void connect(p)}
-          onSignIn={(a) => void connect(a.provider, a.email)}
+          onAdd={() => onAdd({})}
+          onSignIn={(a) => onAdd({ again: a })}
+          onPicture={() => void loadAccounts()}
           theme={theme}
           onTheme={setTheme}
           onRulesChanged={loadSide}
         />
-        {signIn}
         <EmailDrag agentShown={agentShown} />
         <Toasts />
         <Tooltips />
@@ -595,31 +608,5 @@ function SyncStatus({ progress }: { progress: SyncProgress }) {
       <Icon name="refresh-cw" size={12} className="spin" />
       {text}
     </>
-  );
-}
-
-function Welcome({ onConnect, connecting }: { onConnect: (provider: Provider) => void; connecting: boolean }) {
-  return (
-    <div className="welcome-screen">
-      <div className="titlebar-drag" data-tauri-drag-region />
-      <motion.div className="welcome-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={ease}>
-        <Mark size={48} />
-        <h1>Welcome to pgeon</h1>
-        <p>
-          Email with Claude at the centre. It reads every new message, shows you only what matters, keeps ads out of sight, and
-          does the tidying when you ask.
-        </p>
-        <div className="welcome-actions">
-          <Button tone="primary" size="lg" icon="mail" onClick={() => onConnect('gmail')} disabled={connecting}>
-            {connecting ? 'Waiting for Google…' : 'Connect Gmail'}
-          </Button>
-          <Button size="lg" icon="cloud" onClick={() => onConnect('icloud')} disabled={connecting}>
-            Connect iCloud
-          </Button>
-        </div>
-        <small>Your mail stays where it is. pgeon keeps a local index on this Mac.</small>
-      </motion.div>
-      <Toasts />
-    </div>
   );
 }

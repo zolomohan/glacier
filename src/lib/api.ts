@@ -15,6 +15,8 @@ export const CATEGORY_LABEL: Record<Category, string> = {
 };
 
 /** The mail screens. A folder or Junk section is one of the user's labels. */
+/** What can be done to a selection in one go. */
+export type BulkChange = 'archive' | 'trash' | 'read' | 'unread' | 'star' | 'unstar';
 export type View = 'important' | 'archive' | 'sent' | 'starred' | 'trash' | { folder: number };
 
 export type Provider = 'gmail' | 'icloud';
@@ -190,7 +192,11 @@ export interface SavedChat {
 
 export const api = {
   connectAccount: () => invoke<AccountInfo>('connect_account'),
+  /** Stops waiting for a Google sign-in the user has given up on. */
+  cancelConnect: () => invoke<void>('cancel_connect'),
   connectIcloud: (email: string, password: string) => invoke<AccountInfo>('connect_icloud', { email, password }),
+  /** Keeps a picture, as a small data URL, for an account that has none. */
+  setAccountPicture: (email: string, picture: string) => invoke<void>('set_account_picture', { email, picture }),
   listAccounts: () => invoke<AccountInfo[]>('list_accounts'),
   switchAccount: (email: string) => invoke<AccountInfo>('switch_account', { email }),
   disconnectAccount: (email?: string) => invoke<void>('disconnect_account', { email: email ?? null }),
@@ -216,6 +222,8 @@ export const api = {
   trashMessage: (messageId: string) => invoke<void>('trash_message', { messageId }),
   setRead: (messageId: string, read: boolean) => invoke<void>('set_read', { messageId, read }),
   setStarred: (messageId: string, starred: boolean) => invoke<void>('set_starred', { messageId, starred }),
+  /** The same change to many messages at once. */
+  changeMessages: (messageIds: string[], change: BulkChange) => invoke<void>('change_messages', { messageIds, change }),
   reply: (messageId: string, body: string) => invoke<void>('reply', { messageId, body }),
 
   aiStatus: () => invoke<AiInfo>('ai_status'),
