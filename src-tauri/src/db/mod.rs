@@ -14,8 +14,9 @@ const SCHEMA: &str = include_str!("schema.sql");
 #[serde(rename_all = "lowercase")]
 pub enum View {
     Inbox,
-    /// The inbox, minus what Claude filed under Other. Untriaged mail shows
-    /// here, so nothing is hidden because Claude couldn't be reached.
+    /// The inbox, minus junk and what's filed under Transactions. Untriaged
+    /// mail shows here, so nothing is hidden because Claude couldn't be
+    /// reached. A search of it finds transactions too.
     Important,
     /// In the inbox, but Claude judged it not worth interrupting for.
     Other,
@@ -779,6 +780,31 @@ impl Db {
         Ok(format!("({})", parts.join(" OR ")))
     }
 
+    /// Keeps payment alerts out of Important: mail in a folder named
+    /// Transactions, wherever it nests, is read there. Bank security mail (a
+    /// changed PIN) can be filed there too and still shows, and so does the
+    /// mail of a folder hidden from the sidebar, which has no other screen.
+    fn not_transactions(&self, account_id: i64) -> Result<String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM folders
+             WHERE account_id = ?1 AND hidden = 0
+               AND '/' || LOWER(name) || '/' LIKE '%/transactions/%'",
+        )?;
+        let ids: Vec<i64> = stmt
+            .query_map(params![account_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        // COALESCE: comparing a missing folder_id gives NULL, and NOT NULL
+        // would drop every email that isn't in any folder.
+        let mut out = String::new();
+        for id in ids {
+            out.push_str(&format!(
+                " AND (COALESCE(m.ai_kind, '') = 'security' OR NOT COALESCE({}, 0))",
+                self.in_folder(account_id, id)?
+            ));
+        }
+        Ok(out)
+    }
+
     pub fn folder(&self, account_id: i64, folder_id: i64) -> Result<Option<(String, String)>> {
         Ok(self
             .conn
@@ -1478,7 +1504,10 @@ impl Db {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<MessageSummary>> {
-        let predicate = self.message_predicate(account_id, view)?;
+        let mut predicate = self.message_predicate(account_id, view)?;
+        if view == View::Important && query.is_none() {
+            predicate.push_str(&self.not_transactions(account_id)?);
+        }
         let (needle, search) = Self::search_clause(query, 4);
         let unread = if unread_only { "AND m.is_unread = 1" } else { "" };
 
@@ -1514,7 +1543,10 @@ impl Db {
         query: Option<&str>,
         unread_only: bool,
     ) -> Result<i64> {
-        let predicate = self.message_predicate(account_id, view)?;
+        let mut predicate = self.message_predicate(account_id, view)?;
+        if view == View::Important && query.is_none() {
+            predicate.push_str(&self.not_transactions(account_id)?);
+        }
         let (needle, search) = Self::search_clause(query, 2);
         let unread = if unread_only { "AND m.is_unread = 1" } else { "" };
 
@@ -2617,6 +2649,28 @@ mod tests {
         db.set_category(account, "msg-shop@example.com-1001", "important").unwrap();
         assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 0);
+    }
+
+    #[test]
+    fn transactions_stay_out_of_important_but_can_be_searched() {
+        let (db, account) = db();
+        for (from, at) in [("friend@example.com", 1), ("upi@bank.example", 2), ("pin@bank.example", 3), ("card@bank.example", 4)] {
+            record(&db, account, from, &format!("t{at}"), at, Placement::Inbox);
+        }
+        let tx = db.upsert_folder(account, "Transactions", "Label_T").unwrap();
+        db.upsert_folder(account, "Cards/Transactions/HDFC", "Label_H").unwrap();
+        db.upsert_folder(account, "Transactions archive", "Label_A").unwrap();
+        db.apply_labels(account, "msg-friend@example.com-1", &["Label_A"], &[]).unwrap();
+        db.apply_labels(account, "msg-upi@bank.example-2", &["Label_T"], &[]).unwrap();
+        db.apply_labels(account, "msg-pin@bank.example-3", &["Label_T"], &[]).unwrap();
+        db.apply_labels(account, "msg-card@bank.example-4", &["Label_H"], &[]).unwrap();
+        db.set_triage(account, "msg-pin@bank.example-3", "important", Some("security"), None, None).unwrap();
+
+        // The friend, and the PIN change; the two payments are in their folder.
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
+        assert_eq!(db.list_messages(account, View::Important, None, false, 10, 0).unwrap().len(), 2);
+        assert_eq!(db.view_count(account, View::Folder(tx)).unwrap(), 2);
+        assert_eq!(db.list_messages(account, View::Important, Some("upi@"), false, 10, 0).unwrap().len(), 1);
     }
 
     #[test]
