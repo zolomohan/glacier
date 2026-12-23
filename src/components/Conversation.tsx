@@ -76,7 +76,6 @@ export function Conversation({
               <div className="ask-pending-head">
                 <span>
                   {chat.pending.length === 1 ? 'Claude wants to do this' : `Claude wants to do ${chat.pending.length} things`}
-                  <small>Nothing changes in your mail until you apply it.</small>
                 </span>
                 {chat.pending.length > 1 && (
                   <span className="ask-pending-all">
