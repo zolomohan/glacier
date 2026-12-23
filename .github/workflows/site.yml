@@ -7,6 +7,7 @@ on:
       - site/**
       - src/**
       - public/**
+      - src-tauri/icons/pgeon.icon/**
       - index.html
       - package.json
       - yarn.lock
