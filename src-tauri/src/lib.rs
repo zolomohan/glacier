@@ -10,6 +10,7 @@ pub mod icloud;
 mod keychain;
 pub mod mail;
 pub mod model;
+pub mod subjects;
 pub mod sync;
 pub mod triage;
 pub mod trust;
@@ -86,6 +87,8 @@ pub fn run() {
             commands::ai_test,
             commands::set_ai_model,
             commands::triage_recent,
+            commands::logo_key,
+            commands::set_logo_key,
             commands::set_category,
             commands::set_sender_category,
             chat::chat_ask,

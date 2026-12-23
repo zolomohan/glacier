@@ -259,6 +259,36 @@ pub async fn api_error(resp: reqwest::Response) -> String {
     }
 }
 
+/// Sends a Messages request and hands back the response. Server-side
+/// fallbacks are a beta; if this account can't have them, the request goes
+/// again without rather than not at all.
+pub async fn send_message(client: &reqwest::Client, cred: &Credential, body: &Value) -> Result<Value> {
+    let post = |body: &Value, betas: &[&str]| {
+        request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
+            .json(body)
+            .send()
+    };
+    let unreachable = |e: reqwest::Error| format!("Couldn't reach Claude: {e}");
+    let with_fallbacks = body.get("fallbacks").is_some();
+    let betas: &[&str] = if with_fallbacks { &[FALLBACK_BETA] } else { &[] };
+    let mut resp = post(body, betas).await.map_err(unreachable)?;
+    if resp.status() == reqwest::StatusCode::BAD_REQUEST && with_fallbacks {
+        let err = api_error(resp).await;
+        if !err.to_lowercase().contains("fallback") {
+            return Err(err);
+        }
+        let mut plain = body.clone();
+        if let Some(obj) = plain.as_object_mut() {
+            obj.remove("fallbacks");
+        }
+        resp = post(&plain, &[]).await.map_err(unreachable)?;
+    }
+    if !resp.status().is_success() {
+        return Err(api_error(resp).await);
+    }
+    resp.json().await.map_err(|e| e.to_string())
+}
+
 pub fn client(timeout: Duration) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))

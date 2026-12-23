@@ -77,6 +77,8 @@ pub struct MessageSummary {
     pub ai_kind: Option<String>,
     /// Claude's one line about the message.
     pub ai_reason: Option<String>,
+    /// The subject as Claude puts it, for the list. Empty when it had none.
+    pub ai_subject: Option<String>,
 }
 
 impl MessageSummary {
@@ -105,7 +107,8 @@ const AWAITING_DECISION: &str = "m.placement IN ('gatekeeper', 'blocked')
 /// The columns `map_message_row` expects, in order.
 const MESSAGE_COLUMNS: &str = "m.gmail_message_id, m.gmail_thread_id, s.display_name, \
      s.email, s.domain, s.status, m.subject, m.snippet, m.received_at, \
-     m.is_unread, m.is_starred, m.placement, m.reason, m.ai_category, m.ai_kind, m.ai_reason";
+     m.is_unread, m.is_starred, m.placement, m.reason, m.ai_category, m.ai_kind, m.ai_reason, \
+     m.ai_subject";
 
 fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
     Ok(MessageSummary {
@@ -135,6 +138,7 @@ fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         ai_category: r.get(13)?,
         ai_kind: r.get(14)?,
         ai_reason: r.get(15)?,
+        ai_subject: r.get(16)?,
     })
 }
 
@@ -1513,7 +1517,7 @@ impl Db {
             Some(q) => (
                 Some(format!("%{}%", q.trim().to_lowercase())),
                 format!(
-                    "AND (LOWER(m.subject) LIKE ?{slot} OR LOWER(m.snippet) LIKE ?{slot}
+                    "AND (LOWER(m.subject) LIKE ?{slot} OR LOWER(COALESCE(m.ai_subject, '')) LIKE ?{slot} OR LOWER(m.snippet) LIKE ?{slot}
                           OR LOWER(s.email) LIKE ?{slot}
                           OR LOWER(COALESCE(s.display_name, '')) LIKE ?{slot})"
                 ),
@@ -2192,6 +2196,45 @@ impl Db {
         Ok(())
     }
 
+    /// Keeps the subject as Claude put it.
+    pub fn set_simple_subject(&self, account_id: i64, gmail_message_id: &str, subject: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET ai_subject = ?3, updated_at = ?4
+             WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, subject, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Received mail since `since` (ms) whose subject hasn't been put simply
+    /// yet, newest first.
+    pub fn without_simple_subject(
+        &self,
+        account_id: i64,
+        since: i64,
+        limit: i64,
+    ) -> Result<Vec<crate::subjects::SubjectInput>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.gmail_message_id, s.display_name, s.email, m.subject, m.snippet
+             FROM messages m JOIN senders s ON s.id = m.sender_id
+             WHERE m.account_id = ?1 AND m.received_at >= ?2 AND m.ai_subject IS NULL
+               AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'
+               AND m.label_ids NOT LIKE '%\"SENT\"%' AND m.label_ids NOT LIKE '%\"DRAFT\"%'
+             ORDER BY m.received_at DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![account_id, since, limit], |r| {
+            Ok(crate::subjects::SubjectInput {
+                id: r.get(0)?,
+                sender_name: r.get(1)?,
+                sender_email: r.get(2)?,
+                subject: r.get(3)?,
+                snippet: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Changes just the category, keeping Claude's kind and reason.
     pub fn set_category(&self, account_id: i64, gmail_message_id: &str, category: &str) -> Result<()> {
         self.conn.execute(
@@ -2398,6 +2441,15 @@ impl Db {
         self.set_setting("ai_model", model)
     }
 
+    /// The publishable Logo.dev key, once the user has added one.
+    pub fn logo_key(&self) -> Result<Option<String>> {
+        Ok(self.setting("logo_key")?.filter(|k| !k.is_empty()))
+    }
+
+    pub fn set_logo_key(&self, key: &str) -> Result<()> {
+        self.set_setting("logo_key", key)
+    }
+
     // ---- settings ----
 
     /// How strict the gatekeeper is for one account (§14, §21).
@@ -2523,6 +2575,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("ai_kind", "TEXT"),
         ("ai_reason", "TEXT"),
         ("ai_confidence", "TEXT"),
+        // The subject in simpler words. Empty means Claude had nothing better.
+        ("ai_subject", "TEXT"),
         ("ai_archived", "INTEGER NOT NULL DEFAULT 0"),
         ("triaged_at", "INTEGER"),
         ("has_unsubscribe", "INTEGER NOT NULL DEFAULT 0"),
@@ -2734,6 +2788,27 @@ mod tests {
                 ],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_simple_subject_is_asked_for_once_and_shown_in_the_list() {
+        let (db, account) = db();
+        record(&db, account, "shop@example.com", "t1", 1000, Placement::Inbox);
+        record(&db, account, "bank@example.com", "t2", 2000, Placement::Inbox);
+        record(&db, account, "old@example.com", "t3", 10, Placement::Inbox);
+        let waiting = |db: &Db| -> Vec<String> {
+            db.without_simple_subject(account, 500, 10).unwrap().into_iter().map(|m| m.id).collect()
+        };
+        assert_eq!(waiting(&db), ["msg-bank@example.com-2000", "msg-shop@example.com-1000"]);
+
+        db.set_simple_subject(account, "msg-shop@example.com-1000", "Order shipped").unwrap();
+        // Nothing better to say is an answer too.
+        db.set_simple_subject(account, "msg-bank@example.com-2000", "").unwrap();
+        assert!(waiting(&db).is_empty());
+        let list = db.list_messages(account, View::Important, None, false, 10, 0).unwrap();
+        assert_eq!(list[1].ai_subject.as_deref(), Some("Order shipped"));
+        // The words in the list can be searched for.
+        assert_eq!(db.list_messages(account, View::Important, Some("shipped"), false, 10, 0).unwrap().len(), 1);
     }
 
     #[test]

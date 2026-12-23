@@ -5,7 +5,9 @@ import { AccountPicture } from '../components/Avatar';
 import { Icon } from '../components/Icon';
 import { FolderPath } from '../components/FolderPath';
 import { Button, Confirm, Segmented, TextInput } from '../components/ui';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { api, errorText, modelName, PROVIDER_NAME, type AccountInfo, type AiInfo, type SmartRule } from '../lib/api';
+import { forgetLogoKey, saveLogoKey, useLogoKey } from '../lib/logos';
 import { toast, toastError } from '../lib/toasts';
 
 export type Section = 'claude' | 'folders' | 'account' | 'appearance';
@@ -115,21 +117,24 @@ export function Settings({
                 <AccountPanel accounts={accounts} onDisconnect={onDisconnect} onAdd={onAdd} onSignIn={onSignIn} onPicture={onPicture} />
               )}
               {section === 'appearance' && (
-                <Group>
-                  <Row
-                    title="Theme"
-                    action={
-                      <Segmented
-                        value={theme}
-                        onChange={onTheme}
-                        options={[
-                          { value: 'light', label: 'Light', icon: 'sun' },
-                          { value: 'dark', label: 'Dark', icon: 'moon' },
-                        ]}
-                      />
-                    }
-                  />
-                </Group>
+                <>
+                  <Group>
+                    <Row
+                      title="Theme"
+                      action={
+                        <Segmented
+                          value={theme}
+                          onChange={onTheme}
+                          options={[
+                            { value: 'light', label: 'Light', icon: 'sun' },
+                            { value: 'dark', label: 'Dark', icon: 'moon' },
+                          ]}
+                        />
+                      }
+                    />
+                  </Group>
+                  <LogosGroup />
+                </>
               )}
             </div>
             <button className="round is-md settings-close" onClick={() => onSection(null)} aria-label="Close settings">
@@ -355,6 +360,73 @@ function ClaudePanel({ ai, onChanged }: { ai: AiInfo | null; onChanged: () => Pr
           )}
       </Group>
     </>
+  );
+}
+
+const LOGO_KEYS = 'https://www.logo.dev/dashboard/api-keys';
+
+/** Company logos beside senders, which need the user's own Logo.dev key. */
+function LogosGroup() {
+  const saved = useLogoKey();
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const run = async (f: () => Promise<void>, done: string) => {
+    setBusy(true);
+    try {
+      await f();
+      setKey('');
+      toast(done);
+    } catch (e) {
+      toastError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Group title="Sender logos" hint="Logos provided by Logo.dev">
+      {saved ? (
+        <Row
+          title="Logos are on"
+          action={
+            <Button tone="danger" icon="trash-2" disabled={busy} onClick={() => void run(forgetLogoKey, 'Logos turned off')}>
+              Remove key
+            </Button>
+          }
+        >
+          Logo.dev is sent the domains your mail comes from, never addresses or emails
+        </Row>
+      ) : (
+        <>
+          <Row
+            title="Get a free key"
+            action={
+              <Button onClick={() => void openUrl(LOGO_KEYS).catch((e) => toastError(errorText(e)))}>Open Logo.dev</Button>
+            }
+          >
+            Logo.dev is sent the domains your mail comes from, never addresses or emails
+          </Row>
+          <div className="data-row ai-key-row">
+            <div>
+              <strong>Paste the publishable key</strong>
+            </div>
+            <form
+              className="ai-key-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (key.trim()) void run(() => saveLogoKey(key), 'Logos turned on');
+              }}
+            >
+              <TextInput value={key} placeholder="pk_…" aria-label="Logo.dev publishable key" autoComplete="off" spellCheck={false} onChange={(e) => setKey(e.target.value)} />
+              <Button tone="primary" icon="key-round" type="submit" disabled={busy || !key.trim()}>
+                {busy ? 'Checking…' : 'Save'}
+              </Button>
+            </form>
+          </div>
+        </>
+      )}
+    </Group>
   );
 }
 

@@ -1914,6 +1914,32 @@ pub async fn set_ai_model(state: tauri::State<'_, AppState>, model: String) -> C
     db.set_ai_model(&model).map_err(|e| format!("{e:#}"))
 }
 
+/// The user's Logo.dev key, for the logos beside senders. A publishable key:
+/// Logo.dev means it to be used where pictures are shown, so unlike every
+/// other credential the frontend may have it.
+#[tauri::command]
+pub fn logo_key(state: tauri::State<'_, AppState>) -> CmdResult<Option<String>> {
+    state.db.lock().unwrap().logo_key().or_else(fail)
+}
+
+/// Saves the key, or forgets it when there is none.
+#[tauri::command]
+pub fn set_logo_key(state: tauri::State<'_, AppState>, key: Option<String>) -> CmdResult<()> {
+    let key = key.unwrap_or_default();
+    let key = key.trim();
+    if !key.is_empty() && !is_publishable_key(key) {
+        return Err("That doesn't look like a Logo.dev publishable key. They start with pk_.".into());
+    }
+    state.db.lock().unwrap().set_logo_key(key).or_else(fail)
+}
+
+/// Only a publishable key will do: a secret one (`sk_`) must not reach the
+/// frontend, and nothing else belongs in a picture's address.
+fn is_publishable_key(key: &str) -> bool {
+    key.strip_prefix("pk_")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+}
+
 /// Triages inbox mail from the last `days` days that Claude hasn't seen yet.
 #[tauri::command]
 pub async fn triage_recent(

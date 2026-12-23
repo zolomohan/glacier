@@ -61,6 +61,8 @@ export interface MessageSummary {
   ai_category: Category | null;
   ai_kind: string | null;
   ai_reason: string | null;
+  /** The subject in simpler words; empty or null while there's none. */
+  ai_subject: string | null;
 }
 
 export interface Attachment {
@@ -232,6 +234,9 @@ export const api = {
   aiTest: () => invoke<string>('ai_test'),
   setAiModel: (model: string) => invoke<void>('set_ai_model', { model }),
   triageRecent: (days: number) => invoke<{ triaged: number; promotions: number }>('triage_recent', { days }),
+  logoKey: () => invoke<string | null>('logo_key'),
+  /** Null forgets it. */
+  setLogoKey: (key: string | null) => invoke<void>('set_logo_key', { key }),
   setCategory: (messageId: string, category: Category) =>
     invoke<Correction>('set_category', { messageId, category }),
 

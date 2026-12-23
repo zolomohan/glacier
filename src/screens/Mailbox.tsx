@@ -514,20 +514,17 @@ function MailRow({
           onToggle();
         }}
       >
-        <Avatar name={name} size={32} />
+        <Avatar name={name} email={m.sender_email} size={32} />
         <Icon name="check" size={16} strokeWidth={2.6} />
       </span>
       <span className="mail-row-text">
         <span className="mail-row-top">
           {m.is_unread && <i className="unread-dot" aria-label="Unread" />}
           <strong>{name}</strong>
-          <span className="mail-row-subject">{m.subject || '(no subject)'}</span>
           {m.is_starred && <Icon name="star" size={14} className="mail-row-star" />}
-        </span>
-        <span className="mail-row-foot">
-          <span className="mail-row-snippet">{m.ai_reason || m.snippet}</span>
           <time>{when(m.received_at)}</time>
         </span>
+        <span className="mail-row-subject">{m.ai_subject || m.subject || '(no subject)'}</span>
       </span>
     </button>
   );

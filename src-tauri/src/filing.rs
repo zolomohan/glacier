@@ -240,33 +240,7 @@ async fn file_batch(
     inputs: &[FilingInput],
     existing: &[String],
 ) -> Result<Vec<Filing>, String> {
-    let body = request_body(model, inputs, existing);
-    let betas: &[&str] = if ai::supports_fallbacks(model) { &[ai::FALLBACK_BETA] } else { &[] };
-    let send = |body: &Value, betas: &[&str]| {
-        ai::request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
-            .json(body)
-            .send()
-    };
-    let mut resp = send(&body, betas)
-        .await
-        .map_err(|e| format!("Couldn't reach Claude: {e}"))?;
-    if resp.status() == reqwest::StatusCode::BAD_REQUEST && !betas.is_empty() {
-        let err = ai::api_error(resp).await;
-        if !err.to_lowercase().contains("fallback") {
-            return Err(err);
-        }
-        let mut plain = body.clone();
-        if let Some(obj) = plain.as_object_mut() {
-            obj.remove("fallbacks");
-        }
-        resp = send(&plain, &[])
-            .await
-            .map_err(|e| format!("Couldn't reach Claude: {e}"))?;
-    }
-    if !resp.status().is_success() {
-        return Err(ai::api_error(resp).await);
-    }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let v = ai::send_message(client, cred, &request_body(model, inputs, existing)).await?;
     parse_response(&v, inputs)
 }
 

@@ -25,6 +25,8 @@ pub const TRIAGE_WINDOW_DAYS: i64 = 30;
 const CODES_KEEP_DAYS: i64 = 3;
 /// Emails given a folder per sync, so a big mailbox is filed over a few.
 const FILING_LIMIT: i64 = 400;
+/// Older subjects put simply per sync.
+const SUBJECTS_LIMIT: i64 = 400;
 const TRIAGE_LIMIT: i64 = 1000;
 
 /// How many metadata fetches to have in flight. The client's own semaphore is
@@ -801,6 +803,31 @@ impl SyncEngine {
             Ok(n) => report.filed += n,
             Err(e) => tracing::warn!("filing into folders: {e:#}"),
         }
+        // Last, subjects for the list that triage didn't already write.
+        if let Err(e) = self.simplify_subjects(since, SUBJECTS_LIMIT).await {
+            tracing::warn!("simplifying subjects: {e:#}");
+        }
+    }
+
+    /// Puts subjects simply for mail triage never wrote one for: mail sorted
+    /// before the list showed them, and mail the user's own rules settled.
+    async fn simplify_subjects(&self, since: i64, limit: i64) -> Result<()> {
+        let Some(cred) = self.claude.clone() else {
+            return Ok(());
+        };
+        let (inputs, model) = {
+            let db = self.db.lock().unwrap();
+            let model = db.ai_model()?.unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
+            (db.without_simple_subject(self.account_id, since, limit)?, model)
+        };
+        let subjects = crate::subjects::simplify(&cred, &model, inputs)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let db = self.db.lock().unwrap();
+        for (id, subject) in &subjects {
+            db.set_simple_subject(self.account_id, id, subject)?;
+        }
+        Ok(())
     }
 
     /// Moves codes and verification mail older than three days from Codes to
@@ -1005,6 +1032,7 @@ impl SyncEngine {
                     Some(&v.reason),
                     confidence.as_deref(),
                 )?;
+                db.set_simple_subject(self.account_id, &v.id, &crate::subjects::clean(&v.simple_subject))?;
                 if *c == Category::Promotion {
                     promotions.push((v.id.clone(), v.junk_folder()));
                 }

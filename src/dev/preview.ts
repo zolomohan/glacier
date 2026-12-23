@@ -23,6 +23,26 @@ interface Mail extends MessageSummary {
   body: string;
 }
 
+/** The subjects as Claude would put them; the rest are plain enough. */
+const SIMPLE: Record<string, string> = {
+  'Contract for the spring project': 'Sign the spring contract by Thursday',
+  'Please confirm your appointment': 'Confirm your check-up, Monday 9:40',
+  'Your tenancy renewal': 'Tenancy ends 31 January, renewal terms to review',
+  'Notes from this morning': 'Three small decisions before Friday',
+  'Your flight to Lisbon, NL 482': 'Flight to Lisbon, Friday 07:15',
+  'Your December statement': 'December statement is ready',
+  'Your order has shipped': 'Two books arriving Wednesday',
+  'Issue 91: What the tide left': 'Salt marshes, slow roads and a moving village',
+  'Receipt for your journey': '£38.20 return ticket',
+  '40% off everything, today only': '40% off until midnight',
+  'New in: heavy linen': 'New linen in six colours',
+  'Your flight home, NL 487': 'Flight to London, Tuesday 18:40',
+  'Quick question about your pipeline': 'Sales pitch, asks for fifteen minutes',
+  'Form for the museum trip': 'Return the museum trip form by Friday',
+  'Your bike is ready': 'Bike ready to collect, open until six',
+  'Keys': 'Your keys are with the neighbour at number 12',
+};
+
 const SAMPLE = 'you@sample.example';
 const CLOUD = 'you@icloud.example';
 let nextId = 1;
@@ -51,6 +71,7 @@ const mail = (
     ai_category: category,
     ai_kind: null,
     ai_reason: reason,
+    ai_subject: SIMPLE[subject] ?? null,
     owner: SAMPLE,
     place: category === 'promotion' ? 'archive' : 'inbox',
     folder: null,
@@ -298,6 +319,8 @@ async function answer(run: string, messages: unknown[], decisions: Record<string
 
 // ------------------------------------------------------------ commands
 
+let logoKey: string | null = null;
+
 type Args = Record<string, any>;
 const patch = (id: unknown, p: Partial<Mail>) => void Object.assign(find(id) ?? {}, p);
 const unread = (view: View) => mine().filter((m) => m.is_unread && inView(m, view)).length;
@@ -349,7 +372,7 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   }),
   list_messages: ({ view, query, limit, offset }) => {
     const q = (query ?? '').toLowerCase();
-    return mine().filter((m) => inView(m, view) && `${m.sender_name} ${m.sender_email} ${m.subject} ${m.snippet}`.toLowerCase().includes(q))
+    return mine().filter((m) => inView(m, view) && `${m.sender_name} ${m.sender_email} ${m.subject} ${m.ai_subject ?? ''} ${m.snippet}`.toLowerCase().includes(q))
       .sort((a, b) => b.received_at - a.received_at)
       .slice(offset, offset + limit)
       .map((m) => ({ ...m }));
@@ -390,6 +413,8 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   ai_forget_key: () => void Object.assign(ai, { hasKey: false, source: null }),
   ai_test: () => 'Sample',
   set_ai_model: ({ model }) => void (ai.model = model),
+  logo_key: () => logoKey,
+  set_logo_key: ({ key }) => void (logoKey = key),
   triage_recent: () => ({ triaged: 0, promotions: 0 }),
   list_smart_rules: () => (active === SAMPLE ? rules : []),
   delete_smart_rule: ({ folderId }) => void (rules = rules.filter((r) => r.folderId !== folderId)),

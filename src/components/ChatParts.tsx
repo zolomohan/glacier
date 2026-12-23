@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { Button } from './ui';
 import { ChatMarkdown } from './ChatMarkdown';
 import type { Part } from '../lib/chat';
+import { logoFor, noLogo, useLogoKey } from '../lib/logos';
 import { CATEGORY_LABEL, when, type EmailRow, type PendingChange } from '../lib/api';
 
 /* The pieces of the chat: an answer as it streams, the lookups behind it
@@ -139,7 +140,7 @@ function EmailMini({ email, onOpen }: { email: EmailRow; onOpen?: (email: EmailR
   const name = email.from_name || email.from;
   return (
     <button className={`email-mini ${email.unread ? 'is-unread' : ''}`} onClick={() => onOpen?.(email)} disabled={!onOpen}>
-      <Avatar name={name} size={28} />
+      <Avatar name={name} email={email.from} size={28} />
       <span className="email-mini-text">
         <span className="email-mini-top">
           <strong>{name}</strong>
@@ -159,19 +160,36 @@ function EmailMini({ email, onOpen }: { email: EmailRow; onOpen?: (email: EmailR
   );
 }
 
-/** Someone's initial on a colour picked from their name, the same each time. */
-export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
+/** A sender's logo, or their initial on a colour picked from their name, the same each time. */
+export function Avatar({ name, email, size = 32 }: { name: string; email?: string; size?: number }) {
+  const [settled, setSettled] = useState<{ url: string; loaded: boolean } | null>(null);
+  const url = logoFor(email, useLogoKey());
+  const now = settled?.url === url ? settled : null;
   const letter = name.replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?';
   let hash = 0;
   for (const ch of name.toLowerCase()) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
   const hue = Math.abs(hash) % 360;
   return (
     <span
-      className="avatar"
+      className={`avatar ${now?.loaded ? 'is-logo' : ''}`}
       style={{ width: size, height: size, fontSize: size * 0.42, background: `hsl(${hue} 42% 88%)`, color: `hsl(${hue} 45% 28%)` }}
       aria-hidden
     >
       {letter}
+      {url && (now?.loaded ?? true) && (
+        <img
+          key={url}
+          src={url}
+          alt=""
+          draggable={false}
+          referrerPolicy="no-referrer"
+          onLoad={() => setSettled({ url, loaded: true })}
+          onError={() => {
+            noLogo(url);
+            setSettled({ url, loaded: false });
+          }}
+        />
+      )}
     </span>
   );
 }

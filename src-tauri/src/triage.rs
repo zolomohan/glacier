@@ -123,6 +123,9 @@ pub struct Verdict {
     pub category: Category,
     pub kind: String,
     pub reason: String,
+    /// The subject put simply, for the mail list.
+    #[serde(default)]
+    pub simple_subject: String,
     pub confidence: Confidence,
     /// The smart folder it belongs in, if any.
     #[serde(default)]
@@ -171,7 +174,7 @@ Return one result for every message, using its id exactly as given.";
 /// The system prompt: the fixed instructions, then the user's own examples.
 /// Kept stable between calls so it caches.
 pub fn system_prompt(examples: &[Example], rules: &[RuleHint], prefs: &[Preference]) -> String {
-    let mut out = INSTRUCTIONS.to_string();
+    let mut out = format!("{INSTRUCTIONS}\n\n{}", crate::subjects::RULES);
     if prefs.is_empty() {
         out.push_str("\n\nSet out_of_important to false for every message.");
     } else {
@@ -249,13 +252,14 @@ pub fn output_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "category", "section", "kind", "reason", "confidence", "rule", "out_of_important"],
+                    "required": ["id", "category", "section", "kind", "reason", "simple_subject", "confidence", "rule", "out_of_important"],
                     "properties": {
                         "id": { "type": "string" },
                         "category": { "type": "string", "enum": ["important", "junk"] },
                         "section": { "anyOf": [{ "type": "string", "enum": SECTIONS }, { "type": "null" }] },
                         "kind": { "type": "string", "enum": KINDS },
                         "reason": { "type": "string" },
+                        "simple_subject": { "type": "string" },
                         "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
                         "rule": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
                         "out_of_important": { "type": "boolean" },
@@ -354,35 +358,7 @@ async fn triage_batch(
     rules: &[RuleHint],
     prefs: &[Preference],
 ) -> Result<Vec<Verdict>, String> {
-    let body = request_body(model, inputs, examples, rules, prefs);
-    let betas: &[&str] = if ai::supports_fallbacks(model) { &[ai::FALLBACK_BETA] } else { &[] };
-    let send = |body: &Value, betas: &[&str]| {
-        ai::request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
-            .json(body)
-            .send()
-    };
-    let mut resp = send(&body, betas)
-        .await
-        .map_err(|e| format!("Couldn't reach Claude: {e}"))?;
-    if resp.status() == reqwest::StatusCode::BAD_REQUEST && !betas.is_empty() {
-        // Server-side fallbacks are a beta; if this account can't have them,
-        // triage without rather than not at all.
-        let err = ai::api_error(resp).await;
-        if !err.to_lowercase().contains("fallback") {
-            return Err(err);
-        }
-        let mut plain = body.clone();
-        if let Some(obj) = plain.as_object_mut() {
-            obj.remove("fallbacks");
-        }
-        resp = send(&plain, &[])
-            .await
-            .map_err(|e| format!("Couldn't reach Claude: {e}"))?;
-    }
-    if !resp.status().is_success() {
-        return Err(ai::api_error(resp).await);
-    }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let v = ai::send_message(client, cred, &request_body(model, inputs, examples, rules, prefs)).await?;
     parse_response(&v, inputs)
 }
 
@@ -458,6 +434,7 @@ mod tests {
             category,
             kind: kind.into(),
             reason: "r".into(),
+            simple_subject: String::new(),
             confidence,
             rule: None,
             section: None,
@@ -533,7 +510,7 @@ mod tests {
             "content": [
                 { "type": "thinking", "thinking": "" },
                 { "type": "text", "text": r#"{"results":[
-                    {"id":"a","category":"junk","section":"Promotions","kind":"marketing","reason":"Sale","confidence":"high","rule":3},
+                    {"id":"a","category":"junk","section":"Promotions","kind":"marketing","reason":"Sale","simple_subject":"20% off shoes","confidence":"high","rule":3},
                     {"id":"zzz","category":"important","kind":"person","reason":"x","confidence":"high"}
                 ]}"# }
             ]
@@ -542,6 +519,7 @@ mod tests {
         assert_eq!(got.len(), 1, "an id that wasn't asked about is dropped");
         assert_eq!(got[0].category, Category::Promotion);
         assert_eq!(got[0].reason, "Sale");
+        assert_eq!(got[0].simple_subject, "20% off shoes");
         assert_eq!(got[0].rule, Some(3));
     }
 

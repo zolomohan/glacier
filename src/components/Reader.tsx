@@ -174,7 +174,7 @@ export function Reader({
       <div className="reader-meta">
         <h2 className="reader-subject">{email.subject || '(no subject)'}</h2>
         <div className="reader-from">
-          <Avatar name={name} size={36} />
+          <Avatar name={name} email={email.from} size={36} />
           <div>
             <strong>{name}</strong>
             <span>{email.fromName ? email.from : ''}</span>

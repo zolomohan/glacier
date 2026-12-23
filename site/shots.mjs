@@ -14,7 +14,7 @@ import path from 'node:path';
 const NOW = new Date('2026-12-22T10:24:00');
 
 const catchUp = async (page) => {
-  await page.locator('.mail-row', { hasText: 'Contract for the spring project' }).click();
+  await page.locator('.mail-row', { hasText: 'Maya Lindqvist' }).click();
   await page.locator('.example', { hasText: 'Catch me up' }).click();
   await page.getByText('Want me to draft answers').waitFor();
 };
