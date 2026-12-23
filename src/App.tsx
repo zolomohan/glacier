@@ -15,7 +15,7 @@ import type { ReaderEmail } from './components/Reader';
 import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
-import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
+import { api, errorText, isDesktop, PRIORITY_LABEL, PROVIDER_NAME, type Priority, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type SmartRule, type SyncProgress } from './lib/api';
 import { addToSelection, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
 import { setEmailDrop } from './lib/dragEmail';
 import { useMediaQuery } from './lib/media';
@@ -62,6 +62,7 @@ const fromRow = (e: EmailRow): ReaderEmail => ({
   starred: e.starred,
   category: e.category,
   reason: e.reason,
+  priority: e.priority ?? null,
 });
 
 export default function App() {
@@ -109,7 +110,7 @@ function Main({
   const [counts, setCounts] = useState<Counts | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [rules, setRules] = useState<SmartRule[]>([]);
-  const [route, setRoute] = useState<Route>('important');
+  const [route, setRoute] = useState<Route>('mail');
   const [theme, setTheme] = useState<Theme>(initialTheme);
   /** The accounts being checked for mail, and how far along each is. */
   const [syncingAll, setSyncingAll] = useState<string[]>([]);
@@ -377,6 +378,21 @@ function Main({
     }
   };
 
+  /** Mail like these gets this priority, now and from now on. The emails
+   *  themselves are set already; Claude finds the rest and keeps a rule. */
+  const prioritize = (emails: ReaderEmail[], level: Priority) => {
+    bringEmails(
+      emails.map((e) => ({ id: e.id, from: e.fromName ? `${e.fromName} <${e.from}>` : e.from, subject: e.subject ?? '' })),
+    );
+    showAgent();
+    const these = emails.length > 1 ? 'these' : 'this';
+    void ask(
+      level === 'normal'
+        ? `Give emails like ${these} normal priority. Remove any priority rule that covers them, and set the similar ones in my mail back to normal.`
+        : `Give emails like ${these} ${PRIORITY_LABEL[level]} priority. Find the similar ones in my mail, set them to ${PRIORITY_LABEL[level]}, and keep a priority rule so new ones get it too.`,
+    );
+  };
+
   const discard = (emails: ReaderEmail[]) => {
     bringEmails(
       emails.map((e) => ({ id: e.id, from: e.fromName ? `${e.fromName} <${e.from}>` : e.from, subject: e.subject ?? '' })),
@@ -391,7 +407,7 @@ function Main({
       setCounts(null);
       setFolders([]);
       setRules([]);
-      go('important');
+      go('mail');
     }
     setAccount(to);
   };
@@ -506,7 +522,7 @@ function Main({
               )}
               <Mailbox
                 key={`${account.email} ${route === 'search' ? 'search' : 'mail'}`}
-                view={folderId !== null ? { folder: folderId } : route === 'search' ? 'important' : (route as MailView)}
+                view={folderId !== null ? { folder: folderId } : route === 'search' ? 'mail' : (route as MailView)}
                 searching={route === 'search'}
                 counts={counts}
                 onNavigate={go}
@@ -516,6 +532,7 @@ function Main({
                 refreshKey={refreshKey}
                 onAsk={askAbout}
                 onDiscard={discard}
+                onPrioritize={prioritize}
                 onAskAttachment={askAttachment}
                 onCountsChanged={loadSide}
                 peek={peek}

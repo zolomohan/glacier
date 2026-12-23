@@ -8,14 +8,16 @@ import { MenuList, Popover, type MenuEntry } from '../components/Popover';
 import { PanelHeader } from '../components/Shell';
 import { folderRoute, type Route } from '../components/Sidebar';
 import { Reader, type ReaderEmail } from '../components/Reader';
-import { api, CATEGORY_LABEL, errorText, when, type BulkChange, type Category, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
+import { PRIORITY_ICON, priorityEntries } from '../lib/priority';
+import { api, CATEGORY_LABEL, errorText, SORTS, when, type BulkChange, type Category, type Counts, type Folder, type MessageSummary, type Priority, type SmartRule, type Sort, type View } from '../lib/api';
 import { dragToAgent } from '../lib/dragEmail';
 import { toast, toastError } from '../lib/toasts';
 
-export type MailView = 'important' | 'archive' | 'sent';
+export type MailView = 'important' | 'mail' | 'archive' | 'sent';
 
 const TITLES: Record<MailView, string> = {
   important: 'Important',
+  mail: 'Inbox',
   archive: 'Archive',
   sent: 'Sent',
 };
@@ -31,7 +33,21 @@ export const toReader = (m: MessageSummary): ReaderEmail => ({
   starred: m.is_starred,
   category: m.ai_category,
   reason: m.ai_reason,
+  priority: m.priority,
 });
+
+/** Each list keeps its own order, between runs too. */
+const sortKey = (key: string) => `pgeon.sort.${key}`;
+const savedSort = (key: string): Sort => {
+  try {
+    const s = localStorage.getItem(sortKey(key));
+    if (s && SORTS.some((x) => x.id === s)) return s as Sort;
+  } catch {
+    // No storage: newest first.
+  }
+  return 'newest';
+};
+
 
 /**
  * A mail screen: the list Claude sorted on the left, the open email on the
@@ -50,6 +66,7 @@ export function Mailbox({
   refreshKey,
   onAsk,
   onDiscard,
+  onPrioritize,
   onAskAttachment,
   onCountsChanged,
   peek,
@@ -66,12 +83,14 @@ export function Mailbox({
   refreshKey: number;
   onAsk: (emails: ReaderEmail[]) => void;
   onDiscard: (emails: ReaderEmail[]) => void;
+  /** Sets these emails, and ones like them from now on, to a priority. */
+  onPrioritize: (emails: ReaderEmail[], level: Priority) => void;
   onAskAttachment: (email: ReaderEmail, filename: string) => void;
   onCountsChanged: () => void;
   /** An email opened from the chat; it takes the reader's place here. */
   peek: ReaderEmail | null;
 }) {
-  const [where, setWhere] = useState<MailView>('important');
+  const [where, setWhere] = useState<MailView>('mail');
   const [finding, setFinding] = useState(false);
   const view: View = searching ? where : given;
   const [messages, setMessages] = useState<MessageSummary[] | null>(null);
@@ -82,10 +101,22 @@ export function Mailbox({
   const [picked, setPicked] = useState<ReadonlySet<string>>(NONE);
   /** Where a ⇧ click measures from. */
   const from = useRef<string | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; on: MessageSummary[] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; on: MessageSummary[]; levels?: boolean } | null>(null);
   /** An email opened to be answered. */
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const key = typeof view === 'string' ? view : `folder:${view.folder}`;
+  const [sort, setSortNow] = useState<Sort>(() => savedSort(key));
+  const [sorting, setSorting] = useState(false);
+  const sortButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => setSortNow(savedSort(key)), [key]);
+  const setSort = (s: Sort) => {
+    setSortNow(s);
+    try {
+      localStorage.setItem(sortKey(key), s);
+    } catch {
+      // Kept for this run only.
+    }
+  };
 
   /** What's on screen, for a change that finishes after moving on. */
   const shownKey = useRef('');
@@ -93,7 +124,7 @@ export function Mailbox({
 
   const load = useCallback(async () => {
     try {
-      const now = await api.listMessages(view, { query: query.trim() || undefined });
+      const now = await api.listMessages(view, { query: query.trim() || undefined, sort });
       setMessages(now);
       setError(null);
       return now;
@@ -102,7 +133,7 @@ export function Mailbox({
       return null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, query]);
+  }, [key, query, sort]);
 
   useEffect(() => {
     setMessages(null);
@@ -161,11 +192,16 @@ export function Mailbox({
       (ms) =>
         ms?.map((m) =>
           m.gmail_message_id === open.id
-            ? { ...m, is_unread: p.unread ?? m.is_unread, is_starred: p.starred ?? m.is_starred }
+            ? {
+                ...m,
+                is_unread: p.unread ?? m.is_unread,
+                is_starred: p.starred ?? m.is_starred,
+                priority: p.priority !== undefined ? p.priority ?? null : m.priority,
+              }
             : m,
         ) ?? null,
     );
-    if (p.unread !== undefined) onCountsChanged();
+    if (p.unread !== undefined || p.priority !== undefined) onCountsChanged();
   };
 
   // Only what's still on screen: a row that left the list left the selection.
@@ -313,13 +349,31 @@ export function Mailbox({
         run: () => void move(on.filter((m) => !inJunk(m)), 'promotion'),
       },
       view !== 'sent' && {
-        id: 'discard', label: one ? 'Discard emails like this' : 'Discard emails like these', icon: 'wand-2',
-        separated: true, run: () => onDiscard(on.map(toReader)),
+        id: 'priority', label: one ? 'Set priority for emails like this…' : 'Set priority for emails like these…', icon: 'flag',
+        separated: true, run: () => setMenu((m) => m && { ...m, levels: true }),
+      },
+      view !== 'sent' && {
+        id: 'discard', label: one ? 'Discard emails like this' : 'Discard emails like these', icon: 'wand-2', run: () => onDiscard(on.map(toReader)),
       },
       { id: 'trash', label: 'Move to Trash', icon: 'trash-2', danger: true, separated: view === 'sent', run: () => void change(on, 'trash') },
       { id: 'all', label: 'Select all', icon: 'check-check', keys: ['⌘', 'A'], separated: true, run: pickAll },
     ];
     return entries.filter((e) => e !== false);
+  };
+
+  /** The second step of "Set priority…": which level. */
+  const levelsFor = (on: MessageSummary[]): MenuEntry[] => {
+    const shared = on.every((m) => m.priority === on[0].priority) ? on[0].priority : undefined;
+    return priorityEntries(shared, (level) => {
+      // Shown at once; Claude then finds the ones like them.
+      const now = (m: MessageSummary) => (on.includes(m) ? { ...m, priority: level === 'normal' ? null : level } : m);
+      setMessages((ms) => ms && ms.map(now));
+      setOpen((o) => o && on.some((m) => m.gmail_message_id === o.id) ? { ...o, priority: level === 'normal' ? null : level } : o);
+      void Promise.all(on.map((m) => api.setPriority(m.gmail_message_id, level)))
+        .then(() => onCountsChanged())
+        .catch((e) => toastError(errorText(e)));
+      onPrioritize(on.map(toReader), level);
+    });
   };
 
   return (
@@ -341,6 +395,21 @@ export function Mailbox({
                 >
                   <Icon name={finding ? 'x' : 'search'} size={14} strokeWidth={2.2} />
                 </button>
+                <button
+                  ref={sortButton}
+                  className={`round is-md ${sorting ? 'is-open' : ''}`}
+                  aria-label="Sort"
+                  data-tip={`Sort: ${SORTS.find((s) => s.id === sort)?.label}`}
+                  onClick={() => setSorting(!sorting)}
+                >
+                  <Icon name="arrow-up-down" size={14} strokeWidth={2.2} />
+                </button>
+                <Popover open={sorting} onClose={() => setSorting(false)} anchor={sortButton} side="bottom-end" width={200} label="Sort">
+                  <MenuList
+                    entries={SORTS.map((s) => ({ id: s.id, label: s.label, checked: s.id === sort, run: () => setSort(s.id) }))}
+                    onDone={() => setSorting(false)}
+                  />
+                </Popover>
                 <button className="round is-md" aria-label="Refresh" data-tip="Refresh" onClick={() => void load()}>
                   <Icon name="refresh-cw" size={14} strokeWidth={2.2} />
                 </button>
@@ -395,7 +464,7 @@ export function Mailbox({
           {error && <p className="mail-error">{error}</p>}
           {messages === null && !error && <ListSkeleton />}
           {messages?.length === 0 && (
-            <p className="mail-none">{query ? 'Nothing matches' : key === 'important' ? 'Nothing needs you' : 'Nothing here'}</p>
+            <p className="mail-none">{query ? 'Nothing matches' : key === 'important' ? 'Set an email to Important and it shows up here' : key === 'mail' ? 'Nothing needs you' : 'Nothing here'}</p>
           )}
           {messages?.map((m) => (
             <MailRow
@@ -423,7 +492,7 @@ export function Mailbox({
           <Reader
             email={open}
             onClose={() => setOpen(null)}
-            onGone={gone} onChanged={patch} onAsk={(e) => onAsk([e])} onDiscard={(e) => onDiscard([e])} onAskAttachment={onAskAttachment}
+            onGone={gone} onChanged={patch} onAsk={(e) => onAsk([e])} onDiscard={(e) => onDiscard([e])} onPrioritize={(e, level) => onPrioritize([e], level)} onAskAttachment={onAskAttachment}
             replyNow={replyTo === open.id} onReplying={() => setReplyTo(null)} />
         ) : (
           <div className="reader-empty">
@@ -447,7 +516,15 @@ export function Mailbox({
           </div>
         )}
       </section>
-      {menu && <MenuAt key={`${menu.x},${menu.y}`} x={menu.x} y={menu.y} entries={menuFor(menu.on)} onClose={() => setMenu(null)} />}
+      {menu && (
+        <MenuAt
+          key={`${menu.x},${menu.y},${!!menu.levels}`}
+          x={menu.x}
+          y={menu.y}
+          entries={menu.levels ? levelsFor(menu.on) : menuFor(menu.on)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
@@ -521,6 +598,9 @@ function MailRow({
         <span className="mail-row-top">
           {m.is_unread && <i className="unread-dot" aria-label="Unread" />}
           <strong>{name}</strong>
+          {m.priority && m.priority !== 'normal' && (
+            <Icon name={PRIORITY_ICON[m.priority]} size={13} strokeWidth={2.4} className={`mail-row-priority is-${m.priority}`} />
+          )}
           {m.is_starred && <Icon name="star" size={14} className="mail-row-star" />}
           <time>{when(m.received_at)}</time>
         </span>

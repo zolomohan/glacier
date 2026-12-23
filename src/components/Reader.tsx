@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { Button, IconButton, TextArea } from './ui';
 import { EmailBody } from './EmailBody';
 import { Avatar } from './ChatParts';
-import { api, CATEGORY_LABEL, errorText, type Category, type MessageBody } from '../lib/api';
+import { api, CATEGORY_LABEL, errorText, PRIORITY_LABEL, type Category, type MessageBody, type Priority } from '../lib/api';
+import { MenuList, Popover } from './Popover';
+import { priorityEntries } from '../lib/priority';
 import { toast, toastError } from '../lib/toasts';
 
 /** What the reader needs to know about an email before its body arrives. */
@@ -19,6 +21,8 @@ export interface ReaderEmail {
   starred: boolean;
   category: Category | null;
   reason: string | null;
+  /** Null or left out is normal. */
+  priority?: Priority | null;
 }
 
 const MOVES: { to: Category; icon: string }[] = [
@@ -37,6 +41,7 @@ export function Reader({
   onChanged,
   onAsk,
   onDiscard,
+  onPrioritize,
   onAskAttachment,
   onClose,
   replyNow = false,
@@ -49,6 +54,8 @@ export function Reader({
   onChanged: (patch: Partial<ReaderEmail>) => void;
   onAsk: (email: ReaderEmail) => void;
   onDiscard: (email: ReaderEmail) => void;
+  /** Hands the email to the chat to give ones like it this priority too. */
+  onPrioritize?: (email: ReaderEmail, level: Priority) => void;
   /** Hands the email to the chat with a question about one attachment. */
   onAskAttachment?: (email: ReaderEmail, filename: string) => void;
   onClose?: () => void;
@@ -62,6 +69,16 @@ export function Reader({
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [ranking, setRanking] = useState(false);
+  const rankButton = useRef<HTMLSpanElement>(null);
+
+  const prioritize = (level: Priority) => {
+    api
+      .setPriority(email.id, level)
+      .then(() => onChanged({ priority: level === 'normal' ? null : level }))
+      .catch((e) => toastError(errorText(e)));
+    onPrioritize?.(email, level);
+  };
 
   useEffect(() => {
     let live = true;
@@ -165,6 +182,16 @@ export function Reader({
           <Button size="sm" tone="ghost" icon="sparkles" onClick={() => onAsk(email)}>
             Ask Claude
           </Button>
+          {onPrioritize && (
+            <span ref={rankButton}>
+              <Button size="sm" tone="secondary" icon="flag" onClick={() => setRanking((r) => !r)}>
+                {email.priority ? `${PRIORITY_LABEL[email.priority]} priority` : 'Set priority'}
+              </Button>
+            </span>
+          )}
+          <Popover open={ranking} onClose={() => setRanking(false)} anchor={rankButton} width={220} label="Priority for emails like this">
+            <MenuList entries={priorityEntries(email.priority, prioritize)} onDone={() => setRanking(false)} />
+          </Popover>
           <Button size="sm" tone="secondary" icon="ban" onClick={() => onDiscard(email)}>
             Discard emails like this
           </Button>

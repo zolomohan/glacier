@@ -90,6 +90,7 @@ pub fn run() {
             commands::logo_key,
             commands::set_logo_key,
             commands::set_category,
+            commands::set_priority,
             commands::set_sender_category,
             chat::chat_ask,
             chat::chat_stop,

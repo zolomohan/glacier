@@ -9,15 +9,29 @@ export const isDesktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' 
 export type Category = 'important' | 'everyday' | 'promotion';
 
 export const CATEGORY_LABEL: Record<Category, string> = {
-  important: 'Important',
-  everyday: 'Important',
+  important: 'Inbox',
+  everyday: 'Inbox',
   promotion: 'Junk',
 };
 
 /** The mail screens. A folder or Junk section is one of the user's labels. */
 /** What can be done to a selection in one go. */
 export type BulkChange = 'archive' | 'trash' | 'read' | 'unread' | 'star' | 'unstar';
-export type View = 'important' | 'archive' | 'sent' | 'starred' | 'trash' | { folder: number };
+/** Highest first. Important is the only one with its own tab. */
+export type Priority = 'important' | 'high' | 'normal' | 'low';
+export const PRIORITIES: Priority[] = ['important', 'high', 'normal', 'low'];
+export const PRIORITY_LABEL: Record<Priority, string> = { important: 'Important', high: 'High', normal: 'Normal', low: 'Low' };
+
+export type Sort = 'newest' | 'oldest' | 'priority' | 'sender' | 'unread';
+export const SORTS: { id: Sort; label: string }[] = [
+  { id: 'newest', label: 'Newest first' },
+  { id: 'oldest', label: 'Oldest first' },
+  { id: 'priority', label: 'Priority' },
+  { id: 'unread', label: 'Unread first' },
+  { id: 'sender', label: 'Sender' },
+];
+
+export type View = 'important' | 'mail' | 'archive' | 'sent' | 'starred' | 'trash' | { folder: number };
 
 export type Provider = 'gmail' | 'icloud';
 export const PROVIDER_NAME: Record<Provider, string> = { gmail: 'Gmail', icloud: 'iCloud' };
@@ -43,6 +57,8 @@ export interface Counts {
   drafts: number;
   starred: number;
   important_unread: number;
+  /** Unread in the inbox, outside Junk and Transactions. */
+  mail_unread: number;
   other_unread: number;
   promotions_unread: number;
 }
@@ -63,6 +79,8 @@ export interface MessageSummary {
   ai_reason: string | null;
   /** The subject in simpler words; empty or null while there's none. */
   ai_subject: string | null;
+  /** Set by the person, or by a priority rule; null is normal. */
+  priority: Priority | null;
 }
 
 export interface Attachment {
@@ -152,6 +170,7 @@ export interface EmailRow {
   starred: boolean;
   category: Category | null;
   reason: string | null;
+  priority?: Priority | null;
 }
 
 /** A change Claude wants to make, waiting on Apply or Decline. */
@@ -205,9 +224,10 @@ export const api = {
   currentAccount: () => invoke<AccountInfo | null>('current_account'),
   syncNow: (email: string) => invoke<SyncReport>('sync_now', { email }),
 
-  listMessages: (view: View, opts: { query?: string; limit?: number; offset?: number } = {}) =>
+  listMessages: (view: View, opts: { query?: string; limit?: number; offset?: number; sort?: Sort } = {}) =>
     invoke<MessageSummary[]>('list_messages', {
       view,
+      sort: opts.sort ?? null,
       query: opts.query ?? null,
       unreadOnly: false,
       limit: opts.limit ?? 200,
@@ -237,6 +257,8 @@ export const api = {
   logoKey: () => invoke<string | null>('logo_key'),
   /** Null forgets it. */
   setLogoKey: (key: string | null) => invoke<void>('set_logo_key', { key }),
+  /** This one email; "normal" clears it. */
+  setPriority: (messageId: string, level: Priority) => invoke<void>('set_priority', { messageId, level }),
   setCategory: (messageId: string, category: Category) =>
     invoke<Correction>('set_category', { messageId, category }),
 

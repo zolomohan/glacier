@@ -129,6 +129,8 @@ fn is_account_wide(name: &str) -> bool {
             | "merge_folders"
             | "set_important_rule"
             | "remove_important_rule"
+            | "set_priority_rule"
+            | "remove_priority_rule"
     )
 }
 
@@ -145,7 +147,7 @@ Use it for any question about what's in the mailbox. Combine filters freely.",
                 "type": "object",
                 "properties": {
                     "about": { "type": "string", "description": "A few words on what you're looking for, shown to the user, e.g. \"unread mail from people\"." },
-                    "box": { "type": "string", "enum": ["important", "junk", "inbox", "archive", "sent", "trash", "any"], "description": "Where to look. important is the inbox Claude kept; junk is every section of Junk (use folder for one section); inbox is everything still in the inbox. Defaults to inbox." },
+                    "box": { "type": "string", "enum": ["important", "kept", "junk", "inbox", "archive", "sent", "trash", "any"], "description": "Where to look. important is mail the user set to Important priority (the Important tab); kept is the inbox minus junk (the Inbox tab); junk is every section of Junk (use folder for one section); inbox is everything still in the inbox. Defaults to inbox." },
                     "unread_only": { "type": "boolean" },
                     "starred_only": { "type": "boolean" },
                     "from": { "type": "string", "description": "Part of the sender's name, address or domain." },
@@ -262,7 +264,7 @@ To file the mail already in the mailbox, also call file_emails in the same turn 
         }),
         json!({
             "name": "set_important_rule",
-            "description": "Save a standing rule about what belongs in Important, in the user's words, e.g. \"bank offers and loan pitches\" (important false) or \"anything from my landlord\" (important true). New mail is sorted by it from then on. It doesn't move mail already there: do that with archive_emails or move_emails after.",
+            "description": "Save a standing rule, in the user's words. important false: kept mail like this is archived out of the inbox as it arrives, e.g. \"bank offers and loan pitches\". important true is the same as set_priority_rule with important. It doesn't move mail already there: do that with archive_emails or set_priority after.",
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -270,6 +272,35 @@ To file the mail already in the mailbox, also call file_emails in the same turn 
                     "important": { "type": "boolean", "description": "true: always show it in Important. false: keep it out of Important (it stays in its folders, not in Junk)." }
                 },
                 "required": ["description", "important"]
+            }
+        }),
+        json!({
+            "name": "set_priority_rule",
+            "description": "Give a kind of mail a priority from now on: important (the top; only this mail shows in the Important tab), high, normal or low. Describe the mail precisely enough to sort new mail by, e.g. \"statements and alerts from HDFC Bank\". It doesn't change mail already there: do that with set_priority after.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "description": { "type": "string" },
+                    "level": { "type": "string", "enum": ["important", "high", "normal", "low"] }
+                },
+                "required": ["description", "level"]
+            }
+        }),
+        json!({
+            "name": "remove_priority_rule",
+            "description": "Delete a priority rule, by its id from list_folders.",
+            "input_schema": { "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] }
+        }),
+        json!({
+            "name": "set_priority",
+            "description": "Set emails' priority: important (shows in the Important tab), high, normal or low.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "ids": ids_schema("The emails' ids."),
+                    "level": { "type": "string", "enum": ["important", "high", "normal", "low"] }
+                },
+                "required": ["ids", "level"]
             }
         }),
         json!({
@@ -369,6 +400,9 @@ pub fn is_write(name: &str) -> bool {
             | "remove_from_folder"
             | "set_important_rule"
             | "remove_important_rule"
+            | "set_priority_rule"
+            | "remove_priority_rule"
+            | "set_priority"
             | "rename_folder"
             | "merge_folders"
     )
@@ -393,10 +427,13 @@ pub struct EmailRow {
     pub starred: bool,
     pub category: Option<String>,
     pub reason: Option<String>,
+    /// important | high | low, as the user set it; absent is normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
 }
 
 const ROW_COLUMNS: &str = "m.gmail_message_id, s.display_name, s.email, m.subject, m.snippet, \
-     m.received_at, m.is_unread, m.is_starred, m.ai_category, m.ai_reason, m.account_id";
+     m.received_at, m.is_unread, m.is_starred, m.ai_category, m.ai_reason, m.account_id, m.priority";
 
 /// The email, and the account it's in.
 fn email_row(r: &rusqlite::Row) -> rusqlite::Result<(i64, EmailRow)> {
@@ -412,6 +449,7 @@ fn email_row(r: &rusqlite::Row) -> rusqlite::Result<(i64, EmailRow)> {
         starred: r.get::<_, i64>(7)? == 1,
         category: r.get(8)?,
         reason: r.get(9)?,
+        priority: r.get(11)?,
     };
     Ok((r.get(10)?, email))
 }
@@ -422,7 +460,8 @@ const INBOX: &str = "m.placement = 'inbox' AND m.folder_id IS NULL
 
 fn box_predicate(b: &str) -> Result<String> {
     Ok(match b {
-        "important" => format!("{INBOX} AND COALESCE(m.ai_category, 'important') <> 'promotion'"),
+        "important" => "m.priority = 'important' AND m.label_ids NOT LIKE '%\"TRASH\"%'".into(),
+        "kept" => format!("{INBOX} AND COALESCE(m.ai_category, 'important') <> 'promotion'"),
         "junk" | "promotions" => "m.folder_id IN (SELECT f.id FROM folders f WHERE f.name LIKE 'Junk/%')
              AND m.label_ids NOT LIKE '%\"TRASH\"%'"
             .into(),
@@ -582,6 +621,7 @@ fn overview(db: &Db, account_id: i64) -> Result<Value> {
         .collect();
     Ok(json!({
         "important_unread": unread("important")?,
+        "inbox_unread": unread("kept")?,
         "junk_unread": unread("junk")?,
         "in_inbox": count(INBOX.to_string())?,
         "not_yet_triaged": count(format!("{INBOX} AND m.ai_category IS NULL"))?,
@@ -613,7 +653,13 @@ fn folders(db: &Db, account_id: i64) -> Result<Value> {
         .into_iter()
         .map(|(id, description, important)| json!({ "id": id, "description": description, "important": important }))
         .collect();
-    Ok(json!({ "folders": folders, "important_rules": important_rules }))
+    let priority_rules: Vec<Value> = db
+        .priority_rules(account_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(id, description, level)| json!({ "id": id, "description": description, "level": level }))
+        .collect();
+    Ok(json!({ "folders": folders, "important_rules": important_rules, "priority_rules": priority_rules }))
 }
 
 pub fn html_to_text(html: &str) -> String {
@@ -844,6 +890,13 @@ fn describe(db: &Db, scope: &Scope, id: String, tool: String, input: &Value) -> 
             input["description"].as_str().unwrap_or("?")
         ),
         "remove_important_rule" => "Delete this Important rule".to_string(),
+        "set_priority_rule" => format!(
+            "Give {} priority {}",
+            input["description"].as_str().unwrap_or("?"),
+            input["level"].as_str().unwrap_or("?")
+        ),
+        "remove_priority_rule" => "Delete this priority rule".to_string(),
+        "set_priority" => format!("Set {} to {} priority", plural(n, "email"), input["level"].as_str().unwrap_or("?")),
         "rename_folder" => format!(
             "Rename {} to {}",
             input["folder"].as_str().unwrap_or("?"),
@@ -972,8 +1025,38 @@ async fn carry_out(app: &AppHandle, name: &str, input: &Value) -> Result<Value> 
             let important = input["important"].as_bool().ok_or("Say whether it belongs in Important.")?;
             let state = state();
             let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-            let id = state.db.lock().unwrap().add_important_pref(session.account_id, description, important).map_err(|e| e.to_string())?;
+            let db = state.db.lock().unwrap();
+            // "Belongs in Important" is the Important priority.
+            let id = if important {
+                db.add_priority_rule(session.account_id, description, "important")
+            } else {
+                db.add_important_pref(session.account_id, description, false)
+            }
+            .map_err(|e| e.to_string())?;
             return Ok(json!({ "done": true, "id": id }));
+        }
+        "set_priority_rule" => {
+            let description = input["description"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("The rule needs a description.")?;
+            let level = input["level"].as_str().filter(|l| crate::db::PRIORITIES.contains(l)).ok_or("Pick a priority: important, high, normal or low.")?;
+            let state = state();
+            let session = state.session().await.map_err(|e| format!("{e:#}"))?;
+            let id = state.db.lock().unwrap().add_priority_rule(session.account_id, description, level).map_err(|e| e.to_string())?;
+            return Ok(json!({ "done": true, "id": id }));
+        }
+        "remove_priority_rule" => {
+            let id = input["id"].as_i64().ok_or("Which rule? Give its id.")?;
+            let state = state();
+            let session = state.session().await.map_err(|e| format!("{e:#}"))?;
+            let gone = state.db.lock().unwrap().delete_priority_rule(session.account_id, id).map_err(|e| e.to_string())?;
+            if !gone {
+                return Err(format!("There's no priority rule {id}."));
+            }
+        }
+        "set_priority" => {
+            let level = input["level"].as_str().filter(|l| crate::db::PRIORITIES.contains(l)).ok_or("Pick a priority: important, high, normal or low.")?.to_string();
+            for id in want_ids(input)? {
+                commands::set_priority(state(), id, level.clone()).await?;
+            }
         }
         "remove_important_rule" => {
             let id = input["id"].as_i64().ok_or("Which rule? Give its id.")?;
@@ -1354,6 +1437,9 @@ fn system_prompt(scope: &Scope) -> String {
 
 Every new email is triaged by Claude one of two ways: important (stays in the inbox) or junk (archived out of the inbox into a section of Junk: Junk/Promotions, Junk/Newsletters, Junk/Notifications or Junk/Social, unless a Junk rule of the user's claims it first). When unsure, triage keeps it important. Nothing is ever deleted. find_emails returns each email's bucket (\"promotion\" means junk) and a one-line reason.
 
+Priorities: the user gives mail a priority: important (the top), high, normal (the default) or low. The Important tab shows only mail set to important, nothing else; the Inbox tab shows the rest of the inbox. Every list can be sorted by priority.
+- \"Set priority for emails like this\" (or \"make these important\", \"this kind is low priority\"): work out what kind of mail the picked emails are, then in one turn call set_priority_rule with a precise description and the level, find the matching mail already there with several find_emails searches (box any), and call set_priority on all of it, the picked emails included. If they didn't say a level, ask which one. Say how many you set.
+
 How to work:
 - A message may come with a block headed \"Emails the user picked:\": emails they selected in the app, one per line, id first. \"This\" and \"these\" mean those emails.
 - It may also come with a block headed \"Folders the user picked:\": folders they dragged in, one full name per line. The question is about the mail in them, so look there with find_emails's folder, and page through all of it when the answer needs every email.
@@ -1368,7 +1454,7 @@ Folders and Junk:
 - One-time codes and verification emails (OTPs, sign-in codes, \"verify your email\") go out of the inbox into Codes, and move to Junk/Codes by themselves 3 days after they arrive. Nothing is deleted. To find a recent code, look in folder Codes first.
 - Junk never shows in a folder outside Junk: when mail goes to Junk, the app takes off its other folders' labels by itself.
 - Money movements are also sorted into Transactions, with subfolders Transactions/UPI, Transactions/Debit Cards, Transactions/Credit Cards, Transactions/Bank Transfers and Transactions/Others. This is on top of the email's usual folder and smart folders.
-- \"These shouldn't be in Important\" or \"this kind should always be in Important\": in one turn, call set_important_rule with a precise description so new mail follows it, then find the matching mail already there and move it: archive_emails to take kept mail out of Important (it stays in its folders), move_emails with important to bring mail into Important. Say how many moved. If they point at emails, work out what kind of mail they are first.
+- \"These shouldn't be in Important\": set them to normal with set_priority, and if they mean a kind of mail, a priority rule too. \"This kind should always be in Important\": set_priority_rule with important, then set_priority on the matches. \"Keep this kind out of my inbox\" (not junk): set_important_rule with important false so new mail is archived, then archive_emails the matches; it stays in its folders.
 - remove_from_folder takes emails out of a folder (it only removes that label).
 - Kept mail is also filed into folders and subfolders by Claude as it syncs, e.g. Receipts/Uber, Receipts/Swiggy, Travel/IndiGo, Banking/HDFC. Filing only labels: the email stays in the inbox or archive where it was. A folder shows its subfolders' mail too. list_folders shows them all.
 - The user can reshape them: rename_folder renames a folder or moves it under another (name it \"Parent/Child\"); merge_folders folds several folders into one; create_smart_folder makes a new one, and a name with a slash makes a subfolder. After renaming or merging, mention what moved.
@@ -1947,9 +2033,12 @@ mod tests {
     fn finds_by_bucket_and_filter() {
         let (db, account) = seeded();
         let scope = Scope::all(&db, account).unwrap();
-        let v = find_emails(&db, &scope, &json!({ "about": "x", "box": "important" })).unwrap();
-        // Untriaged mail counts as important until Claude has looked.
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "box": "kept" })).unwrap();
+        // Untriaged mail stays in the inbox until Claude has looked.
         assert_eq!(v["total"], 3);
+        // Important holds only what the user set there.
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "box": "important" })).unwrap();
+        assert_eq!(v["total"], 0);
         let v = find_emails(&db, &scope, &json!({ "about": "x", "box": "junk" })).unwrap();
         assert_eq!(v["emails"][0]["subject"], "50% off everything");
         let v = find_emails(&db, &scope, &json!({ "about": "x", "from": "ANA" })).unwrap();
@@ -2005,7 +2094,7 @@ mod tests {
 
         let v = per_account(&scope, &json!({}), |id| overview(&db, id)).unwrap();
         assert_eq!(v["accounts"][0]["account"], "me@gmail.com");
-        assert_eq!(v["accounts"][1]["important_unread"], 1);
+        assert_eq!(v["accounts"][1]["inbox_unread"], 1);
 
         // A folder's own screen still shows one account.
         let only = Scope::only(&db, home).unwrap();
@@ -2061,7 +2150,8 @@ mod tests {
     fn the_overview_counts_unread_by_bucket() {
         let (db, account) = seeded();
         let v = overview(&db, account).unwrap();
-        assert_eq!(v["important_unread"], 3);
+        assert_eq!(v["important_unread"], 0);
+        assert_eq!(v["inbox_unread"], 3);
         assert_eq!(v["junk_unread"], 1);
         assert_eq!(v["not_yet_triaged"], 1);
     }

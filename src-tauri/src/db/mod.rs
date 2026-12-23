@@ -9,15 +9,53 @@ use crate::trust::SenderFacts;
 
 const SCHEMA: &str = include_str!("schema.sql");
 
+/// How a screen's list is ordered. Every order ends on the newest first and
+/// then `id`, so paging is stable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    /// Important, high, normal, low.
+    Priority,
+    /// By sender name, A to Z.
+    Sender,
+    /// Unread first.
+    Unread,
+}
+
+impl Sort {
+    fn order_by(self) -> &'static str {
+        match self {
+            Sort::Newest => "m.received_at DESC, m.id DESC",
+            Sort::Oldest => "m.received_at ASC, m.id ASC",
+            Sort::Priority => {
+                "CASE m.priority WHEN 'important' THEN 0 WHEN 'high' THEN 1 WHEN 'low' THEN 3 ELSE 2 END,
+                 m.received_at DESC, m.id DESC"
+            }
+            Sort::Sender => "LOWER(COALESCE(NULLIF(s.display_name, ''), s.email, '')), m.received_at DESC, m.id DESC",
+            Sort::Unread => "m.is_unread DESC, m.received_at DESC, m.id DESC",
+        }
+    }
+}
+
+/// The priorities a user can give mail, highest first. Normal is stored as
+/// NULL.
+pub const PRIORITIES: &[&str] = &["important", "high", "normal", "low"];
+
 /// The screens in the sidebar (§3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum View {
     Inbox,
+    /// Mail the user set to the Important priority, wherever it is (not
+    /// trash or spam). Nothing reaches it on Claude's say-so alone.
+    Important,
     /// The inbox, minus junk and what's filed under Transactions. Untriaged
     /// mail shows here, so nothing is hidden because Claude couldn't be
     /// reached. A search of it finds transactions too.
-    Important,
+    Mail,
     /// In the inbox, but Claude judged it not worth interrupting for.
     Other,
     /// Advertising Claude archived out of the inbox.
@@ -79,6 +117,8 @@ pub struct MessageSummary {
     pub ai_reason: Option<String>,
     /// The subject as Claude puts it, for the list. Empty when it had none.
     pub ai_subject: Option<String>,
+    /// important | high | low, as the user set it; None is normal.
+    pub priority: Option<String>,
 }
 
 impl MessageSummary {
@@ -108,7 +148,7 @@ const AWAITING_DECISION: &str = "m.placement IN ('gatekeeper', 'blocked')
 const MESSAGE_COLUMNS: &str = "m.gmail_message_id, m.gmail_thread_id, s.display_name, \
      s.email, s.domain, s.status, m.subject, m.snippet, m.received_at, \
      m.is_unread, m.is_starred, m.placement, m.reason, m.ai_category, m.ai_kind, m.ai_reason, \
-     m.ai_subject";
+     m.ai_subject, m.priority";
 
 fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
     Ok(MessageSummary {
@@ -139,6 +179,7 @@ fn map_message_row(r: &rusqlite::Row) -> rusqlite::Result<MessageSummary> {
         ai_kind: r.get(14)?,
         ai_reason: r.get(15)?,
         ai_subject: r.get(16)?,
+        priority: r.get(17)?,
     })
 }
 
@@ -1477,7 +1518,10 @@ impl Db {
         // folder is the only thing that knows it has been moved out of the way.
         let predicate = match view {
             View::Inbox => INBOX.to_string(),
-            View::Important => format!("{INBOX} AND COALESCE(m.ai_category, 'important') <> 'promotion'"),
+            View::Important => "m.priority = 'important'
+                 AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'"
+                .to_string(),
+            View::Mail => format!("{INBOX} AND COALESCE(m.ai_category, 'important') <> 'promotion'"),
             View::Other => format!("{INBOX} AND m.ai_category = 'everyday'"),
             View::Promotions => "m.ai_category = 'promotion' AND m.folder_id IS NULL
                  AND m.label_ids NOT LIKE '%\"TRASH\"%' AND m.label_ids NOT LIKE '%\"SPAM\"%'"
@@ -1539,8 +1583,23 @@ impl Db {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<MessageSummary>> {
+        self.list_messages_sorted(account_id, view, query, unread_only, limit, offset, Sort::Newest)
+    }
+
+    /// `list_messages`, in the order the user picked for that screen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_messages_sorted(
+        &self,
+        account_id: i64,
+        view: View,
+        query: Option<&str>,
+        unread_only: bool,
+        limit: i64,
+        offset: i64,
+        sort: Sort,
+    ) -> Result<Vec<MessageSummary>> {
         let mut predicate = self.message_predicate(account_id, view)?;
-        if view == View::Important && query.is_none() {
+        if view == View::Mail && query.is_none() {
             predicate.push_str(&self.not_transactions(account_id)?);
         }
         let (needle, search) = Self::search_clause(query, 4);
@@ -1554,8 +1613,9 @@ impl Db {
             "SELECT {MESSAGE_COLUMNS}
              FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
              WHERE m.account_id = ?1 AND {predicate} {unread} {search}
-             ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?2 OFFSET ?3"
+             ORDER BY {order}
+             LIMIT ?2 OFFSET ?3",
+            order = sort.order_by(),
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1579,7 +1639,7 @@ impl Db {
         unread_only: bool,
     ) -> Result<i64> {
         let mut predicate = self.message_predicate(account_id, view)?;
-        if view == View::Important && query.is_none() {
+        if view == View::Mail && query.is_none() {
             predicate.push_str(&self.not_transactions(account_id)?);
         }
         let (needle, search) = Self::search_clause(query, 2);
@@ -2036,6 +2096,41 @@ impl Db {
 
     pub fn delete_important_pref(&self, account_id: i64, id: i64) -> Result<bool> {
         Ok(self.conn.execute("DELETE FROM important_prefs WHERE account_id = ?1 AND id = ?2", params![account_id, id])? > 0)
+    }
+
+    /// Sets a message's priority. "normal" (or anything unknown) clears it.
+    pub fn set_priority(&self, account_id: i64, gmail_message_id: &str, level: &str) -> Result<()> {
+        let level = match level {
+            "important" | "high" | "low" => Some(level),
+            _ => None,
+        };
+        self.conn.execute(
+            "UPDATE messages SET priority = ?3, updated_at = ?4 WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, level, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Saves "mail like this gets this priority". Returns its id.
+    pub fn add_priority_rule(&self, account_id: i64, description: &str, level: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO priority_rules (account_id, description, level, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![account_id, description.trim(), level, now_ms()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The priority rules, oldest first, as (id, description, level).
+    pub fn priority_rules(&self, account_id: i64) -> Result<Vec<(i64, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, description, level FROM priority_rules WHERE account_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_priority_rule(&self, account_id: i64, id: i64) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM priority_rules WHERE account_id = ?1 AND id = ?2", params![account_id, id])? > 0)
     }
 
     /// Notes that Claude has checked whether this message is a transaction.
@@ -2582,6 +2677,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("has_unsubscribe", "INTEGER NOT NULL DEFAULT 0"),
         // When Claude gave it a folder (or decided it needs none).
         ("filed_at", "INTEGER"),
+        // The user's priority: important | high | low. NULL is normal.
+        ("priority", "TEXT"),
         // When Claude checked whether it is a transaction (UPI, card, transfer).
         ("txn_at", "INTEGER"),
     ] {
@@ -2616,6 +2713,27 @@ fn migrate(conn: &Connection) -> Result<()> {
          )",
         [],
     )?;
+    // Priorities the user set for "mail like this", checked at triage.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS priority_rules (
+             id          INTEGER PRIMARY KEY,
+             account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             description TEXT    NOT NULL,
+             level       TEXT    NOT NULL,
+             created_at  INTEGER NOT NULL
+         )",
+        [],
+    )?;
+    // "Belongs in Important" rules from before priorities are Important
+    // priority rules now.
+    if column_exists(conn, "messages", "priority")? {
+        conn.execute(
+            "INSERT INTO priority_rules (account_id, description, level, created_at)
+             SELECT account_id, description, 'important', created_at FROM important_prefs WHERE important = 1",
+            [],
+        )?;
+        conn.execute("DELETE FROM important_prefs WHERE important = 1", [])?;
+    }
     // Folders Claude keeps filled: a description of what belongs, checked
     // against every new email at triage. A folder under Junk/ is a discard
     // rule, and its mail leaves the inbox for that section of Junk.
@@ -2805,10 +2923,10 @@ mod tests {
         // Nothing better to say is an answer too.
         db.set_simple_subject(account, "msg-bank@example.com-2000", "").unwrap();
         assert!(waiting(&db).is_empty());
-        let list = db.list_messages(account, View::Important, None, false, 10, 0).unwrap();
+        let list = db.list_messages(account, View::Mail, None, false, 10, 0).unwrap();
         assert_eq!(list[1].ai_subject.as_deref(), Some("Order shipped"));
         // The words in the list can be searched for.
-        assert_eq!(db.list_messages(account, View::Important, Some("shipped"), false, 10, 0).unwrap().len(), 1);
+        assert_eq!(db.list_messages(account, View::Mail, Some("shipped"), false, 10, 0).unwrap().len(), 1);
     }
 
     #[test]
@@ -2817,7 +2935,7 @@ mod tests {
         record(&db, account, "friend@example.com", "t1", 1000, Placement::Inbox);
         record(&db, account, "shop@example.com", "t2", 1001, Placement::Inbox);
         record(&db, account, "news@example.com", "t3", 1002, Placement::Inbox);
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 3);
         assert_eq!(db.untriaged(account, 0, 100).unwrap().len(), 3);
 
         db.set_triage(account, "msg-shop@example.com-1001", "promotion", Some("marketing"), Some("Sale"), Some("high"))
@@ -2826,7 +2944,7 @@ mod tests {
         db.set_triage(account, "msg-news@example.com-1002", "everyday", None, None, None).unwrap();
 
         // Mail from the old middle bucket shows as important.
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 2);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 1);
         // An archived promotion lives under Promotions, not in Archive too.
         assert_eq!(db.view_count(account, View::Archive).unwrap(), 0);
@@ -2834,14 +2952,14 @@ mod tests {
         // On the next start it goes back to untriaged, to be sorted again.
         migrate(&db.conn).unwrap();
         assert_eq!(db.untriaged(account, 0, 100).unwrap().len(), 2);
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 2);
         let promo = db.list_messages(account, View::Promotions, None, false, 10, 0).unwrap();
         assert_eq!(promo[0].ai_reason.as_deref(), Some("Sale"));
 
         // Rescued: back in the inbox, and important.
         db.set_in_inbox(account, "msg-shop@example.com-1001", true).unwrap();
         db.set_category(account, "msg-shop@example.com-1001", "important").unwrap();
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 3);
         assert_eq!(db.view_count(account, View::Promotions).unwrap(), 0);
     }
 
@@ -2861,14 +2979,14 @@ mod tests {
         db.set_triage(account, "msg-pin@bank.example-3", "important", Some("security"), None, None).unwrap();
 
         // The friend, and the PIN change; the two payments are in their folder.
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 2);
-        assert_eq!(db.list_messages(account, View::Important, None, false, 10, 0).unwrap().len(), 2);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 2);
+        assert_eq!(db.list_messages(account, View::Mail, None, false, 10, 0).unwrap().len(), 2);
         assert_eq!(db.view_count(account, View::Folder(tx)).unwrap(), 2);
-        assert_eq!(db.list_messages(account, View::Important, Some("upi@"), false, 10, 0).unwrap().len(), 1);
+        assert_eq!(db.list_messages(account, View::Mail, Some("upi@"), false, 10, 0).unwrap().len(), 1);
 
         // Checked, and still in the inbox: the user wants it in Important.
         db.set_txn_checked(account, "msg-upi@bank.example-2").unwrap();
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 3);
     }
 
     #[test]
@@ -2911,6 +3029,33 @@ mod tests {
     }
 
     #[test]
+    fn important_holds_only_what_the_user_set_and_lists_sort() {
+        let (db, account) = db();
+        record(&db, account, "a@x.example", "t1", 1000, Placement::Inbox);
+        record(&db, account, "b@x.example", "t2", 2000, Placement::Inbox);
+        record(&db, account, "c@x.example", "t3", 3000, Placement::Inbox);
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 0);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 3);
+        db.set_priority(account, "msg-a@x.example-1000", "important").unwrap();
+        db.set_priority(account, "msg-c@x.example-3000", "low").unwrap();
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 1);
+        let order = |sort| {
+            db.list_messages_sorted(account, View::Mail, None, false, 10, 0, sort)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.sender_email)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(Sort::Priority), vec!["a@x.example", "b@x.example", "c@x.example"]);
+        assert_eq!(order(Sort::Newest), vec!["c@x.example", "b@x.example", "a@x.example"]);
+        assert_eq!(order(Sort::Oldest), vec!["a@x.example", "b@x.example", "c@x.example"]);
+        db.set_priority(account, "msg-a@x.example-1000", "normal").unwrap();
+        assert_eq!(db.view_count(account, View::Important).unwrap(), 0);
+        let id = db.add_priority_rule(account, "mail from my landlord", "important").unwrap();
+        assert_eq!(db.priority_rules(account).unwrap(), vec![(id, "mail from my landlord".to_string(), "important".to_string())]);
+    }
+
+    #[test]
     fn folders_nest_rename_and_merge() {
         let (db, account) = db();
         record(&db, account, "noreply@uber.com", "t1", 1000, Placement::Inbox);
@@ -2934,7 +3079,7 @@ mod tests {
         db.apply_labels(account, "msg-orders@swiggy.in-1001", &["Label_3"], &[]).unwrap();
         // A folder holds its subfolders' mail, and filing leaves the inbox alone.
         assert_eq!(db.view_count(account, View::Folder(receipts)).unwrap(), 1);
-        assert_eq!(db.view_count(account, View::Important).unwrap(), 3);
+        assert_eq!(db.view_count(account, View::Mail).unwrap(), 3);
 
         let renamed = db.rename_folder_tree(account, "Receipts", "Bills").unwrap();
         assert_eq!(renamed.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), vec!["Bills", "Bills/Uber"]);

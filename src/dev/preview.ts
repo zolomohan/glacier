@@ -72,6 +72,7 @@ const mail = (
     ai_kind: null,
     ai_reason: reason,
     ai_subject: SIMPLE[subject] ?? null,
+    priority: null,
     owner: SAMPLE,
     place: category === 'promotion' ? 'archive' : 'inbox',
     folder: null,
@@ -86,10 +87,10 @@ const COLD_SALES = 3;
 const BIKE = 20;
 
 const MAIL: Mail[] = [
-  mail('Maya Lindqvist', 'maya@fjordworks.example', 'Contract for the spring project', 'The revised contract is ready. Could you sign it by Thursday so we can book the crew?', 12 * MINUTE, 'important', 'Needs your signature by Thursday', { is_unread: true }),
+  mail('Maya Lindqvist', 'maya@fjordworks.example', 'Contract for the spring project', 'The revised contract is ready. Could you sign it by Thursday so we can book the crew?', 12 * MINUTE, 'important', 'Needs your signature by Thursday', { is_unread: true, priority: 'important' }),
   mail('Dr. Osei’s clinic', 'desk@oseiclinic.example', 'Please confirm your appointment', 'Your check-up is on Monday at 9:40. Reply to confirm or pick another time.', 2 * HOUR, 'important', 'Waiting on you to confirm Monday, 9:40', { is_unread: true }),
   mail('Tomas Reyes', 'tomas@reyes.example', 'Dinner on Saturday?', 'We are thinking eight o’clock at ours. Bring nothing, or bring that lemon thing.', 5 * HOUR, 'important', 'A friend asked you a question', { is_unread: true, is_starred: true }),
-  mail('Harbour Lettings', 'renewals@harbourlettings.example', 'Your tenancy renewal', 'Your current term ends on 31 January. The new terms are below for you to review.', DAY, 'important', 'Your lease runs out on 31 January'),
+  mail('Harbour Lettings', 'renewals@harbourlettings.example', 'Your tenancy renewal', 'Your current term ends on 31 January. The new terms are below for you to review.', DAY, 'important', 'Your lease runs out on 31 January', { priority: 'high' }),
   mail('Priya Raman', 'priya@tidalstudio.example', 'Notes from this morning', 'Three things to decide before Friday, all of them small. I have put them in order.', 26 * HOUR, 'important', 'Three decisions needed before Friday'),
   mail('Northline Air', 'bookings@northline.example', 'Your flight to Lisbon, NL 482', 'You are booked on Friday, 07:15 from Terminal 2. Seat 14A. Check-in opens the day before.', 2 * DAY, 'important', 'You fly on Friday at 07:15', { folder: FLIGHTS }),
   mail('Kestrel Bank', 'statements@kestrel.example', 'Your December statement', 'Your statement is ready to view in the app.', 7 * HOUR, 'everyday', 'A monthly statement, nothing to do', { is_unread: true }),
@@ -129,7 +130,7 @@ if (asked.has('expired') && accounts[1]) accounts[1].needs_sign_in = true;
 const shown = (a: AccountInfo): AccountInfo => ({
   ...a,
   is_active: a.email === active,
-  unread: MAIL.filter((m) => m.owner === a.email && m.is_unread && inView(m, 'important')).length,
+  unread: MAIL.filter((m) => m.owner === a.email && m.is_unread && inView(m, 'mail')).length,
 });
 const current = () => accounts.filter((a) => a.email === active).map(shown)[0] ?? null;
 const open = (a: AccountInfo) => {
@@ -202,7 +203,8 @@ const row = (m: Mail): EmailRow => ({
 function inView(m: Mail, view: View): boolean {
   if (typeof view !== 'string') return m.folder === view.folder && m.place !== 'trash';
   switch (view) {
-    case 'important': return m.place === 'inbox' && m.ai_category !== 'promotion' && m.folder == null;
+    case 'important': return m.priority === 'important' && m.place !== 'trash';
+    case 'mail': return m.place === 'inbox' && m.ai_category !== 'promotion' && m.folder == null;
     case 'archive': return m.place === 'archive';
     case 'sent': return m.place === 'sent';
     case 'starred': return m.is_starred;
@@ -291,7 +293,7 @@ async function answer(run: string, messages: unknown[], decisions: Record<string
   }
 
   // The chat looks in every account, whichever is on screen.
-  const emails = MAIL.filter((m) => accounts.some((a) => a.email === m.owner) && inView(m, 'important') && m.is_unread)
+  const emails = MAIL.filter((m) => accounts.some((a) => a.email === m.owner) && inView(m, 'mail') && m.is_unread)
     .sort((a, b) => b.received_at - a.received_at)
     .map(row);
   const link = (from: string) => `email:${emails.find((e) => e.from_name === from)?.id}`;
@@ -363,19 +365,28 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
 
   counts: (): Counts => ({
     inbox: mine().filter((m) => m.place === 'inbox').length,
-    inbox_unread: unread('important'),
+    inbox_unread: unread('mail'),
     spam: 0,
     trash: mine().filter((m) => m.place === 'trash').length,
     drafts: 0,
     starred: mine().filter((m) => m.is_starred).length,
     important_unread: unread('important'),
+    mail_unread: unread('mail'),
     other_unread: 0,
     promotions_unread: 0,
   }),
-  list_messages: ({ view, query, limit, offset }) => {
+  list_messages: ({ view, query, limit, offset, sort }) => {
     const q = (query ?? '').toLowerCase();
+    const rank = (m: Mail) => ['important', 'high', null, 'low'].indexOf(m.priority === 'normal' ? null : m.priority);
+    const by: Record<string, (a: Mail, b: Mail) => number> = {
+      newest: (a, b) => b.received_at - a.received_at,
+      oldest: (a, b) => a.received_at - b.received_at,
+      priority: (a, b) => rank(a) - rank(b) || b.received_at - a.received_at,
+      unread: (a, b) => Number(b.is_unread) - Number(a.is_unread) || b.received_at - a.received_at,
+      sender: (a, b) => (a.sender_name ?? a.sender_email).localeCompare(b.sender_name ?? b.sender_email) || b.received_at - a.received_at,
+    };
     return mine().filter((m) => inView(m, view) && `${m.sender_name} ${m.sender_email} ${m.subject} ${m.ai_subject ?? ''} ${m.snippet}`.toLowerCase().includes(q))
-      .sort((a, b) => b.received_at - a.received_at)
+      .sort(by[sort ?? 'newest'] ?? by.newest)
       .slice(offset, offset + limit)
       .map((m) => ({ ...m }));
   },
@@ -393,6 +404,7 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   trash_message: ({ messageId }) => patch(messageId, { place: 'trash' }),
   set_read: ({ messageId, read }) => patch(messageId, { is_unread: !read }),
   set_starred: ({ messageId, starred }) => patch(messageId, { is_starred: starred }),
+  set_priority: ({ messageId, level }) => patch(messageId, { priority: level === 'normal' ? null : level }),
   change_messages: ({ messageIds, change }) => {
     const to: Record<BulkChange, Partial<Mail>> = {
       archive: { place: 'archive' },

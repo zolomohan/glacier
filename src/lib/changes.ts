@@ -28,6 +28,7 @@ interface Input {
   new_name?: string;
   folders?: string[];
   into?: string;
+  level?: string;
   body?: string;
   account?: string;
 }
@@ -39,6 +40,7 @@ const count = (input: Input): Said => {
   const n = changeIds(input).length;
   return { name: `${n.toLocaleString()} ${n === 1 ? 'email' : 'emails'}` };
 };
+const level = (l?: string) => (l === 'important' ? 'Important' : l ? `${l[0].toUpperCase()}${l.slice(1)} priority` : 'a priority');
 const folder = (name?: string): Said => ({ name: name ? folderLabel(name) : 'a folder' });
 const bucket = (category?: string | null): Said => ({ name: category === 'important' ? 'Important' : 'Junk' });
 
@@ -66,6 +68,9 @@ const CHANGES: Record<string, (input: Input, email?: EmailRow) => Words> = {
   remove_from_folder: (i) => ['Took', 'take', count(i), 'out of', folder(i.folder)],
   set_important_rule: (i) => ['Added', 'add', 'a rule for what', i.important ? 'goes in' : 'stays out of', { name: 'Important' }],
   remove_important_rule: () => ['Deleted', 'delete', 'a rule for', { name: 'Important' }],
+  set_priority: (i) => ['Set', 'set', count(i), 'to', { name: level(i.level) }],
+  set_priority_rule: (i) => ['Added', 'add', 'a rule giving mail', { name: level(i.level) }],
+  remove_priority_rule: () => ['Deleted', 'delete', 'a priority rule'],
   rename_folder: (i) => ['Renamed', 'rename', folder(i.folder), 'to', folder(i.new_name)],
   merge_folders: (i) => [
     'Merged',

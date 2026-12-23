@@ -224,7 +224,7 @@ impl AppState {
                         .by_account
                         .get(&row.id)
                         .is_some_and(|s| s.signed_out.load(Ordering::Relaxed)),
-                    unread: db.unread_count(row.id, View::Important)?,
+                    unread: db.unread_count(row.id, View::Mail)?,
                     email: row.email,
                     display_name: row.display_name,
                     picture_url: row.picture_url,
@@ -262,6 +262,9 @@ pub struct Counts {
     pub drafts: i64,
     pub starred: i64,
     pub important_unread: i64,
+    /// Unread in the inbox outside Important's say: kept mail, not junk or
+    /// transactions.
+    pub mail_unread: i64,
     pub other_unread: i64,
     pub promotions_unread: i64,
 }
@@ -565,6 +568,7 @@ pub async fn list_messages(
     unread_only: Option<bool>,
     limit: Option<i64>,
     offset: Option<i64>,
+    sort: Option<crate::db::Sort>,
 ) -> CmdResult<Vec<MessageSummary>> {
     let session = match state.session().await {
         Ok(s) => s,
@@ -572,13 +576,14 @@ pub async fn list_messages(
     };
     let db = state.db.lock().unwrap();
     let query = query.filter(|q| !q.trim().is_empty());
-    match db.list_messages(
+    match db.list_messages_sorted(
         session.account_id,
         view,
         query.as_deref(),
         unread_only.unwrap_or(false),
         limit.unwrap_or(200),
         offset.unwrap_or(0),
+        sort.unwrap_or_default(),
     ) {
         Ok(rows) => Ok(rows),
         Err(e) => fail(e),
@@ -631,6 +636,7 @@ pub async fn counts(state: tauri::State<'_, AppState>) -> CmdResult<Counts> {
         drafts: get(View::Drafts),
         starred: get(View::Starred),
         important_unread: db.unread_count(id, View::Important).unwrap_or(0),
+        mail_unread: db.unread_count(id, View::Mail).unwrap_or(0),
         other_unread: db.unread_count(id, View::Other).unwrap_or(0),
         promotions_unread: db.unread_count(id, View::Promotions).unwrap_or(0),
     })
@@ -2064,6 +2070,23 @@ pub async fn set_category(
     })();
     match result {
         Ok(c) => Ok(c),
+        Err(e) => fail(e),
+    }
+}
+
+/// Sets one email's priority: important, high, normal or low.
+#[tauri::command]
+pub async fn set_priority(state: tauri::State<'_, AppState>, message_id: String, level: String) -> CmdResult<()> {
+    if !crate::db::PRIORITIES.contains(&level.as_str()) {
+        return Err(format!("Unknown priority {level}"));
+    }
+    let (session, id) = match state.session_of(&message_id).await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let db = state.db.lock().unwrap();
+    match db.set_priority(session.account_id, &id, &level) {
+        Ok(()) => Ok(()),
         Err(e) => fail(e),
     }
 }

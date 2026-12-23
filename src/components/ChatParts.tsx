@@ -233,6 +233,9 @@ const KINDS: Record<string, { label: string; icon: string; danger?: boolean }> =
   merge_folders: { label: 'Merge folders', icon: 'folder' },
   set_important_rule: { label: 'Important rule', icon: 'inbox' },
   remove_important_rule: { label: 'Important rule', icon: 'inbox' },
+  set_priority: { label: 'Priority', icon: 'flag' },
+  set_priority_rule: { label: 'Priority rule', icon: 'flag' },
+  remove_priority_rule: { label: 'Priority rule', icon: 'flag' },
 };
 
 /**

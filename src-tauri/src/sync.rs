@@ -942,7 +942,7 @@ impl SyncEngine {
         let Some(cred) = self.claude.clone() else {
             return Ok(TriageReport::default());
         };
-        let (rows, examples, model, rules, prefs) = {
+        let (rows, examples, model, rules, prefs, priorities) = {
             let db = self.db.lock().unwrap();
             let rows = db.untriaged(self.account_id, since, limit)?;
             let examples: Vec<Example> = db
@@ -963,7 +963,12 @@ impl SyncEngine {
                 .into_iter()
                 .map(|(_, description, important)| triage::Preference { description, important })
                 .collect();
-            (rows, examples, model, rules, prefs)
+            let priorities: Vec<triage::PriorityHint> = db
+                .priority_rules(self.account_id)?
+                .into_iter()
+                .map(|(id, description, level)| triage::PriorityHint { id, description, level })
+                .collect();
+            (rows, examples, model, rules, prefs, priorities)
         };
         let hints: Vec<RuleHint> = rules
             .iter()
@@ -1005,7 +1010,7 @@ impl SyncEngine {
             .filter(|i| i.in_conversation || i.user_sent_to)
             .map(|i| i.id.clone())
             .collect();
-        let verdicts = triage::triage(&cred, &model, inputs, &examples, &hints, &prefs)
+        let verdicts = triage::triage(&cred, &model, inputs, &examples, &hints, &prefs, &priorities)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
 
@@ -1035,6 +1040,19 @@ impl SyncEngine {
                 db.set_simple_subject(self.account_id, &v.id, &crate::subjects::clean(&v.simple_subject))?;
                 if *c == Category::Promotion {
                     promotions.push((v.id.clone(), v.junk_folder()));
+                }
+            }
+        }
+
+        // Priorities the user set for mail like this. Junk gets none.
+        {
+            let db = self.db.lock().unwrap();
+            for (v, c) in &verdicts {
+                if *c == Category::Promotion {
+                    continue;
+                }
+                if let Some(p) = v.priority_rule.and_then(|id| priorities.iter().find(|p| p.id == id)) {
+                    db.set_priority(self.account_id, &v.id, &p.level)?;
                 }
             }
         }

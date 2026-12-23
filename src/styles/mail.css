@@ -66,6 +66,10 @@
 .mail-row-subject { height: 16px; font-size: var(--text-xs); color: var(--ink-2); }
 .mail-row.is-unread .mail-row-subject { color: var(--ink); }
 .mail-row-star { flex-shrink: 0; margin-left: 6px; color: var(--amber); fill: var(--amber); }
+.mail-row-priority { flex-shrink: 0; margin-left: 6px; }
+.mail-row-priority.is-important { color: var(--red); }
+.mail-row-priority.is-high { color: var(--amber); }
+.mail-row-priority.is-low { color: var(--ink-2); }
 .mail-row-top strong, .mail-row-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .mail-row-skeletons { display: flex; flex-direction: column; gap: var(--s-2); }

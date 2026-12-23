@@ -7,7 +7,7 @@ import { CODES_FOLDER, JUNK_PREFIX, type AccountInfo, type Counts, type Folder, 
 import { dragToAgent } from '../lib/dragEmail';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
-export type Route = 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
+export type Route = 'search' | 'important' | 'mail' | 'archive' | 'sent' | `folder:${number}`;
 
 export const folderRoute = (id: number): Route => `folder:${id}`;
 export const folderOf = (route: Route): number | null => (route.startsWith('folder:') ? Number(route.slice(7)) : null);
@@ -110,7 +110,8 @@ export function Sidebar({
 
       <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
-          {item('important', 'Important', 'inbox', counts?.important_unread)}
+          {item('important', 'Important', 'flag', counts?.important_unread, 'Only mail you set to Important')}
+          {item('mail', 'Inbox', 'inbox', counts?.mail_unread)}
           {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'Moves to Junk after 3 days', codes)}
           {txRoot && (
             <FolderTree folders={txFolders} route={route} onNavigate={onNavigate} storageKey="closedTransactions" />
