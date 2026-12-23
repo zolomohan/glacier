@@ -158,6 +158,7 @@ const chats = new Map<string, SavedChat & { updatedAt: number; owner: string }>(
 const find = (id: unknown) => MAIL.find((m) => m.gmail_message_id === id);
 const row = (m: Mail): EmailRow => ({
   id: m.gmail_message_id,
+  account: accounts.length > 1 ? m.owner : undefined,
   from_name: m.sender_name,
   from: m.sender_email,
   subject: m.subject ?? '',
@@ -258,15 +259,20 @@ async function answer(run: string, messages: unknown[], decisions: Record<string
     };
   }
 
-  const emails = mine().filter((m) => inView(m, 'important')).slice(0, 4).map(row);
+  // The chat looks in every account, whichever is on screen.
+  const emails = MAIL.filter((m) => accounts.some((a) => a.email === m.owner) && inView(m, 'important') && m.is_unread)
+    .sort((a, b) => b.received_at - a.received_at)
+    .map(row);
+  const link = (from: string) => `email:${emails.find((e) => e.from_name === from)?.id}`;
   const input = { about: 'mail that needs you' };
   await look('find_emails', input, { emails, total: emails.length });
   const text = [
-    'Three things are waiting on you:',
+    `${accounts.length > 1 ? 'Four' : 'Three'} things are waiting on you:`,
     '',
-    `1. **Maya Lindqvist** needs [the contract](email:${emails[0]?.id}) signed by Thursday.`,
+    `1. **Maya Lindqvist** needs [the contract](${link('Maya Lindqvist')}) signed by Thursday.`,
     `2. **Dr. Osei’s clinic** wants you to confirm Monday at 9:40.`,
     `3. **Tomas Reyes** asked if you’re free for dinner on Saturday.`,
+    ...(accounts.length > 1 ? [`4. **Elm Street School** needs [the museum trip form](${link('Elm Street School')}) by Friday. This one is in ${CLOUD}.`] : []),
     '',
     'Nothing else since yesterday needs a reply. Want me to draft answers to any of these?',
   ].join('\n');

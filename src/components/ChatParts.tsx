@@ -59,7 +59,7 @@ function lookupLabel(part: Part & { kind: 'lookup' }): string {
     case 'read_email':
       return part.done ? 'Read an email' : 'Reading an email';
     case 'mailbox_overview':
-      return part.done ? 'Looked over your mailbox' : 'Looking over your mailbox';
+      return part.done ? 'Looked over your mail' : 'Looking over your mail';
     case 'open_attachment':
       return part.file ? `${part.done ? 'Opened' : 'Opening'} ${part.file}` : part.done ? 'Opened an attachment' : 'Opening an attachment';
     case 'list_folders':
@@ -153,6 +153,7 @@ function EmailMini({ email, onOpen }: { email: EmailRow; onOpen?: (email: EmailR
             {email.reason}
           </span>
         )}
+        {email.account && <span className="email-mini-account">In {email.account}</span>}
       </span>
     </button>
   );

@@ -54,6 +54,7 @@ const DISCARD =
 
 const fromRow = (e: EmailRow): ReaderEmail => ({
   id: e.id,
+  account: e.account,
   fromName: e.from_name,
   from: e.from,
   subject: e.subject,

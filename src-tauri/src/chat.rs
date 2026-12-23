@@ -17,9 +17,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ai::{self, Credential};
-use crate::mail::Provider;
 use crate::commands::{self, AppState};
-use crate::db::Db;
+use crate::db::{AccountRow, Db};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -49,6 +48,82 @@ fn forget_run(run: &str) {
     if let Some(s) = STOPPED.lock().unwrap().as_mut() {
         s.remove(run);
     }
+}
+
+// --------------------------------------------------------------- accounts
+
+/// The accounts a conversation can look in: every one the user has added.
+/// `home` is the one the chat belongs to, whose emails go by their bare ids.
+pub struct Scope {
+    home: i64,
+    /// Home first.
+    accounts: Vec<AccountRow>,
+}
+
+impl Scope {
+    pub fn all(db: &Db, home: i64) -> Result<Scope> {
+        let mut accounts = db.list_accounts().map_err(|e| e.to_string())?;
+        accounts.sort_by_key(|a| a.id != home);
+        Ok(Scope { home, accounts })
+    }
+
+    /// One account by itself, for a screen that shows only its mail.
+    fn only(db: &Db, home: i64) -> Result<Scope> {
+        let mut scope = Scope::all(db, home)?;
+        scope.accounts.retain(|a| a.id == home);
+        Ok(scope)
+    }
+
+    fn several(&self) -> bool {
+        self.accounts.len() > 1
+    }
+
+    /// The accounts a call covers: the one it names, or all of them.
+    fn covered(&self, input: &Value) -> Result<Vec<&AccountRow>> {
+        let Some(name) = input["account"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(self.accounts.iter().collect());
+        };
+        match self.accounts.iter().find(|a| a.email.eq_ignore_ascii_case(name)) {
+            Some(a) => Ok(vec![a]),
+            None => Err(format!("{name} isn't one of the user's accounts. They are: {}.", self.addresses().join(", "))),
+        }
+    }
+
+    fn addresses(&self) -> Vec<&str> {
+        self.accounts.iter().map(|a| a.email.as_str()).collect()
+    }
+
+    /// What the user calls their mail: "Gmail", or "Gmail or iCloud Mail".
+    fn mail_name(&self) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        for a in &self.accounts {
+            if !names.contains(&a.provider.name()) {
+                names.push(a.provider.name());
+            }
+        }
+        names.join(" or ")
+    }
+
+    /// Names the account an email is in, when there is more than one it
+    /// could be.
+    fn placed(&self, account_id: i64, mut email: EmailRow) -> EmailRow {
+        if account_id != self.home {
+            email.id = commands::email_ref(account_id, &email.id);
+        }
+        if self.several() {
+            email.account = self.accounts.iter().find(|a| a.id == account_id).map(|a| a.email.clone());
+        }
+        email
+    }
+}
+
+/// The changes made to an account rather than to emails, so the call has to
+/// say which account.
+fn is_account_wide(name: &str) -> bool {
+    matches!(
+        name,
+        "always_treat_sender" | "block_sender" | "create_smart_folder" | "rename_folder" | "merge_folders"
+    )
 }
 
 // ------------------------------------------------------------------ tools
@@ -211,14 +286,36 @@ To file the mail already in the mailbox, also call file_emails in the same turn 
     ]
 }
 
-fn tools() -> Value {
+/// The tools, in the words of the mail the user has. With several accounts,
+/// lookups can be narrowed to one and account-wide changes have to name one.
+fn tools(scope: &Scope) -> Result<Value> {
     let mut all = read_tools();
     all.extend(write_tools());
-    // The tool list never changes, so it caches with the system prompt.
+    if scope.several() {
+        for tool in &mut all {
+            let name = tool["name"].as_str().unwrap_or_default().to_string();
+            let what = match name.as_str() {
+                "find_emails" | "mailbox_overview" | "list_folders" => "Only this account. Leave it out to cover every account.",
+                n if is_account_wide(n) => "The account to change.",
+                _ => continue,
+            };
+            let schema = &mut tool["input_schema"];
+            schema["properties"]["account"] =
+                json!({ "type": "string", "enum": scope.addresses(), "description": what });
+            if is_account_wide(&name) {
+                if let Some(required) = schema["required"].as_array_mut() {
+                    required.push(json!("account"));
+                }
+            }
+        }
+    }
+    // The list only changes with the accounts, so it caches with the system
+    // prompt.
     if let Some(last) = all.last_mut() {
         last["cache_control"] = json!({ "type": "ephemeral" });
     }
-    Value::Array(all)
+    let words = Value::Array(all).to_string().replace("Gmail", &scope.mail_name());
+    serde_json::from_str(&words).map_err(|e| e.to_string())
 }
 
 pub fn is_write(name: &str) -> bool {
@@ -244,7 +341,11 @@ pub fn is_write(name: &str) -> bool {
 /// One email as Claude and the chat's cards see it.
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailRow {
+    /// Its id, or an `email_ref` when it's in another account than the chat's.
     pub id: String,
+    /// The address of the account it's in, when the user has several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub from_name: Option<String>,
     pub from: String,
     pub subject: String,
@@ -257,11 +358,13 @@ pub struct EmailRow {
 }
 
 const ROW_COLUMNS: &str = "m.gmail_message_id, s.display_name, s.email, m.subject, m.snippet, \
-     m.received_at, m.is_unread, m.is_starred, m.ai_category, m.ai_reason";
+     m.received_at, m.is_unread, m.is_starred, m.ai_category, m.ai_reason, m.account_id";
 
-fn email_row(r: &rusqlite::Row) -> rusqlite::Result<EmailRow> {
-    Ok(EmailRow {
+/// The email, and the account it's in.
+fn email_row(r: &rusqlite::Row) -> rusqlite::Result<(i64, EmailRow)> {
+    let email = EmailRow {
         id: r.get(0)?,
+        account: None,
         from_name: r.get(1)?,
         from: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
         subject: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
@@ -271,7 +374,8 @@ fn email_row(r: &rusqlite::Row) -> rusqlite::Result<EmailRow> {
         starred: r.get::<_, i64>(7)? == 1,
         category: r.get(8)?,
         reason: r.get(9)?,
-    })
+    };
+    Ok((r.get(10)?, email))
 }
 
 const INBOX: &str = "m.placement = 'inbox' AND m.folder_id IS NULL
@@ -295,25 +399,40 @@ fn box_predicate(b: &str) -> Result<String> {
     })
 }
 
-pub fn find_emails(db: &Db, account_id: i64, input: &Value) -> Result<Value> {
-    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(account_id)];
+/// Searches every account in scope, or the one the call names.
+pub fn find_emails(db: &Db, scope: &Scope, input: &Value) -> Result<Value> {
+    let covered = scope.covered(input)?;
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     let place = match input["folder"].as_str().filter(|s| !s.trim().is_empty()) {
         Some(name) => {
-            let (folder_id, label_id) = db
-                .folder_named(account_id, name)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("There's no folder called {name}. list_folders shows them."))?;
-            args.push(Box::new(folder_id));
-            args.push(Box::new(format!("%\"{label_id}\"%")));
-            format!(
-                "(m.folder_id = ?2 OR m.label_ids LIKE ?3) AND m.label_ids NOT LIKE '%\"TRASH\"%'"
-            )
+            // Each account has its own folder by that name, or none, and
+            // label ids repeat from one Gmail account to the next.
+            let mut places = Vec::new();
+            for a in &covered {
+                let Some((folder_id, label_id)) = db.folder_named(a.id, name).map_err(|e| e.to_string())? else {
+                    continue;
+                };
+                args.push(Box::new(format!("%\"{label_id}\"%")));
+                places.push(format!(
+                    "(m.account_id = {} AND (m.folder_id = {folder_id} OR m.label_ids LIKE ?{}))",
+                    a.id,
+                    args.len()
+                ));
+            }
+            if places.is_empty() {
+                return Err(format!("There's no folder called {name}. list_folders shows them."));
+            }
+            format!("({}) AND m.label_ids NOT LIKE '%\"TRASH\"%'", places.join(" OR "))
         }
-        None => box_predicate(input["box"].as_str().unwrap_or("inbox"))?,
+        None => {
+            let ids: Vec<String> = covered.iter().map(|a| a.id.to_string()).collect();
+            let within = box_predicate(input["box"].as_str().unwrap_or("inbox"))?;
+            format!("m.account_id IN ({}) AND {within}", ids.join(", "))
+        }
     };
     let mut sql = format!(
         "SELECT {ROW_COLUMNS} FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
-         WHERE m.account_id = ?1 AND {place}"
+         WHERE {place}"
     );
     if input["unread_only"].as_bool() == Some(true) {
         sql.push_str(" AND m.is_unread = 1");
@@ -339,26 +458,36 @@ pub fn find_emails(db: &Db, account_id: i64, input: &Value) -> Result<Value> {
         args.push(Box::new(crate::db::now_ms() - days * 24 * 60 * 60 * 1000));
         sql.push_str(&format!(" AND m.received_at >= ?{}", args.len()));
     }
-    let count_sql = format!("SELECT COUNT(*) FROM ({sql})");
+    let count_sql = format!("SELECT account_id, COUNT(*) FROM ({sql}) GROUP BY account_id");
     let limit = input["limit"].as_i64().unwrap_or(20).clamp(1, MAX_EMAILS);
     let offset = input["offset"].as_i64().unwrap_or(0).max(0);
     sql.push_str(&format!(" ORDER BY m.received_at DESC, m.id DESC LIMIT {limit} OFFSET {offset}"));
 
     let conn = db.conn();
     let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|a| a.as_ref()).collect();
-    let total: i64 = conn
-        .query_row(&count_sql, refs.as_slice(), |r| r.get(0))
+    let mut stmt = conn.prepare(&count_sql).map_err(|e| e.to_string())?;
+    let counts: HashMap<i64, i64> = stmt
+        .query_map(refs.as_slice(), |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<std::result::Result<_, _>>()
         .map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let emails = stmt
         .query_map(refs.as_slice(), email_row)
         .map_err(|e| e.to_string())?
+        .map(|r| r.map(|(account, email)| scope.placed(account, email)))
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    Ok(json!({ "total": total, "emails": emails }))
+    let mut found = json!({ "total": counts.values().sum::<i64>(), "emails": emails });
+    if covered.len() > 1 {
+        // A busy account can fill the page: this says what the others hold.
+        found["total_by_account"] =
+            covered.iter().map(|a| (a.email.clone(), json!(counts.get(&a.id).unwrap_or(&0)))).collect::<serde_json::Map<_, _>>().into();
+    }
+    Ok(found)
 }
 
-pub fn email_rows(db: &Db, account_id: i64, ids: &[String]) -> Vec<EmailRow> {
+pub fn email_rows(db: &Db, scope: &Scope, ids: &[String]) -> Vec<EmailRow> {
     let conn = db.conn();
     let sql = format!(
         "SELECT {ROW_COLUMNS} FROM messages m LEFT JOIN senders s ON s.id = m.sender_id
@@ -366,12 +495,29 @@ pub fn email_rows(db: &Db, account_id: i64, ids: &[String]) -> Vec<EmailRow> {
     );
     ids.iter()
         .filter_map(|id| {
-            conn.query_row(&sql, params![account_id, id], email_row)
+            let (account, id) = commands::split_ref(id);
+            conn.query_row(&sql, params![account.unwrap_or(scope.home), id], email_row)
                 .optional()
                 .ok()
                 .flatten()
         })
+        .map(|(account, email)| scope.placed(account, email))
         .collect()
+}
+
+/// A lookup made of each account in turn. With one account, its answer alone;
+/// with several, a list that says whose each is.
+fn per_account(scope: &Scope, input: &Value, look: impl Fn(i64) -> Result<Value>) -> Result<Value> {
+    if !scope.several() {
+        return look(scope.home);
+    }
+    let mut accounts = Vec::new();
+    for a in scope.covered(input)? {
+        let mut found = look(a.id)?;
+        found["account"] = json!(a.email);
+        accounts.push(found);
+    }
+    Ok(json!({ "accounts": accounts }))
 }
 
 fn overview(db: &Db, account_id: i64) -> Result<Value> {
@@ -410,8 +556,8 @@ fn overview(db: &Db, account_id: i64) -> Result<Value> {
 }
 
 /// Plain text from an HTML body, good enough for Claude to read.
-/// Folders and Junk sections, with their rules, for Claude and the sidebar.
-pub fn folders(db: &Db, account_id: i64) -> Result<Value> {
+/// Folders and Junk sections, with their rules.
+fn folders(db: &Db, account_id: i64) -> Result<Value> {
     let rules = db.smart_rules(account_id).map_err(|e| e.to_string())?;
     let list = db.list_folders(account_id).map_err(|e| e.to_string())?;
     let folders: Vec<Value> = list
@@ -478,8 +624,8 @@ pub fn html_to_text(html: &str) -> String {
 async fn read_email(app: &AppHandle, input: &Value) -> Result<Value> {
     let id = input["id"].as_str().ok_or("read_email needs an id")?;
     let state = app.state::<AppState>();
-    let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let m = session.mail.get_message_full(id).await.map_err(|e| format!("{e:#}"))?;
+    let (session, own_id) = state.session_of(id).await.map_err(|e| format!("{e:#}"))?;
+    let m = session.mail.get_message_full(&own_id).await.map_err(|e| format!("{e:#}"))?;
     let text = commands::extract_part(&m, "text/plain")
         .or_else(|| commands::extract_part(&m, "text/html").map(|h| html_to_text(&h)))
         .unwrap_or_else(|| m.snippet.clone());
@@ -490,6 +636,7 @@ async fn read_email(app: &AppHandle, input: &Value) -> Result<Value> {
     // Opening it to read counts as reading it, the same as in Gmail.
     Ok(json!({
         "id": id,
+        "account": session.email,
         "from": m.header("From"),
         "to": m.header("To"),
         "cc": m.header("Cc"),
@@ -523,8 +670,8 @@ async fn open_attachment(app: &AppHandle, input: &Value) -> Result<Value> {
     let id = input["email_id"].as_str().ok_or("open_attachment needs the email_id")?;
     let part = input["part"].as_str().ok_or("open_attachment needs the attachment's part")?;
     let state = app.state::<AppState>();
-    let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let (info, bytes) = session.mail.attachment(id, part).await.map_err(|e| format!("{e:#}"))?;
+    let (session, own_id) = state.session_of(id).await.map_err(|e| format!("{e:#}"))?;
+    let (info, bytes) = session.mail.attachment(&own_id, part).await.map_err(|e| format!("{e:#}"))?;
     let mime = info.mime_type.to_lowercase();
     let name = info.filename.to_lowercase();
     let head = format!(
@@ -616,10 +763,10 @@ pub struct PendingChange {
     pub emails: Vec<EmailRow>,
 }
 
-fn describe(db: &Db, account_id: i64, id: String, tool: String, input: &Value) -> PendingChange {
+fn describe(db: &Db, scope: &Scope, id: String, tool: String, input: &Value) -> PendingChange {
     let ids = want_ids(input).unwrap_or_default();
     let n = ids.len();
-    let title = match tool.as_str() {
+    let mut title = match tool.as_str() {
         "archive_emails" => format!("Archive {}", plural(n, "email")),
         "trash_emails" => format!("Move {} to Trash", plural(n, "email")),
         "mark_read" if input["read"] == false => format!("Mark {} unread", plural(n, "email")),
@@ -670,6 +817,19 @@ fn describe(db: &Db, account_id: i64, id: String, tool: String, input: &Value) -
     } else {
         ids
     };
+    let emails = email_rows(db, scope, &email_ids);
+    if scope.several() {
+        if is_account_wide(&tool) {
+            let home = scope.accounts.first().map(|a| a.email.as_str());
+            if let Some(account) = input["account"].as_str().or(home) {
+                title.push_str(&format!(" in {account}"));
+            }
+        } else if tool == "send_reply" {
+            if let Some(account) = emails.first().and_then(|e| e.account.as_ref()) {
+                title.push_str(&format!(" from {account}"));
+            }
+        }
+    }
     PendingChange {
         id,
         title,
@@ -678,14 +838,30 @@ fn describe(db: &Db, account_id: i64, id: String, tool: String, input: &Value) -
             "create_smart_folder" => input["description"].as_str().map(String::from),
             _ => None,
         },
-        emails: email_rows(db, account_id, &email_ids),
+        emails,
         tool,
     }
 }
 
 /// Carries out one change the user applied, through the same commands the
-/// app's own buttons use.
+/// app's own buttons use. One made to an account is made in the account the
+/// call names; one made to emails, wherever each email is.
 async fn apply(app: &AppHandle, name: &str, input: &Value) -> Result<Value> {
+    if !is_account_wide(name) || !input["account"].is_string() {
+        return carry_out(app, name, input).await;
+    }
+    let state = app.state::<AppState>();
+    let home = state.session().await.map_err(|e| format!("{e:#}"))?.account_id;
+    let email = {
+        let db = state.db.lock().unwrap();
+        let scope = Scope::all(&db, home)?;
+        scope.covered(input)?.first().map(|a| a.email.clone())
+    };
+    let session = state.session_for(email.as_deref()).await.map_err(|e| format!("{e:#}"))?;
+    commands::acting_as(session, carry_out(app, name, input)).await
+}
+
+async fn carry_out(app: &AppHandle, name: &str, input: &Value) -> Result<Value> {
     let state = || app.state::<AppState>();
     match name {
         "archive_emails" => {
@@ -737,24 +913,37 @@ async fn apply(app: &AppHandle, name: &str, input: &Value) -> Result<Value> {
         "rename_folder" => return rename_folder(app, input).await,
         "merge_folders" => return merge_folders(app, input).await,
         "file_emails" => {
-            let ids = want_ids(input)?;
             let name = input["folder"].as_str().ok_or("file_emails needs a folder")?;
             let state = state();
-            let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-            let found = {
+            let mut by_account: Vec<(std::sync::Arc<commands::Session>, Vec<String>)> = Vec::new();
+            for email in want_ids(input)? {
+                let (session, id) = state.session_of(&email).await.map_err(|e| format!("{e:#}"))?;
+                match by_account.iter_mut().find(|(s, _)| s.account_id == session.account_id) {
+                    Some((_, ids)) => ids.push(id),
+                    None => by_account.push((session, vec![id])),
+                }
+            }
+            // Every account's folder is found before anything moves, so a
+            // missing one doesn't leave the job half done.
+            let mut folders = Vec::new();
+            for (session, _) in &by_account {
                 let db = state.db.lock().unwrap();
-                match db.folder_named(session.account_id, name).map_err(|e| e.to_string())? {
+                let found = match db.folder_named(session.account_id, name).map_err(|e| e.to_string())? {
                     Some(f) => Some(f),
                     None => db
                         .folder_named(session.account_id, &format!("{}{name}", crate::gmail::JUNK_PREFIX))
                         .map_err(|e| e.to_string())?,
+                };
+                folders.push(found.ok_or_else(|| {
+                    format!("There's no folder called {name} in {}. Nothing was filed.", session.email)
+                })?);
+            }
+            for ((session, ids), (folder_id, label_id)) in by_account.iter().zip(&folders) {
+                for chunk in ids.chunks(500) {
+                    crate::sync::file_into(&session.mail, &state.db, session.account_id, chunk, *folder_id, label_id, false)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
                 }
-            };
-            let (folder_id, label_id) = found.ok_or_else(|| format!("There's no folder called {name}."))?;
-            for chunk in ids.chunks(500) {
-                crate::sync::file_into(&session.mail, &state.db, session.account_id, chunk, folder_id, &label_id, false)
-                    .await
-                    .map_err(|e| format!("{e:#}"))?;
             }
         }
         other => return Err(format!("Unknown change {other}")),
@@ -984,12 +1173,12 @@ async fn answer_calls(
                 Err(e) => Err(format!("{e:#}")),
                 Ok(session) => {
                     let db = state.db.lock().unwrap();
-                    match name.as_str() {
-                        "find_emails" => find_emails(&db, session.account_id, &input),
-                        "mailbox_overview" => overview(&db, session.account_id),
-                        "list_folders" => folders(&db, session.account_id),
+                    Scope::all(&db, session.account_id).and_then(|scope| match name.as_str() {
+                        "find_emails" => find_emails(&db, &scope, &input),
+                        "mailbox_overview" => per_account(&scope, &input, |id| overview(&db, id)),
+                        "list_folders" => per_account(&scope, &input, |id| folders(&db, id)),
                         other => Err(format!("There's no tool called {other}.")),
-                    }
+                    })
                 }
             }
         };
@@ -1028,18 +1217,38 @@ async fn answer_calls(
     Ok(json!({ "role": "user", "content": results }))
 }
 
-/// The tools' words for the mailbox are Gmail's; an iCloud account hears its own.
-fn in_words_of(provider: Provider, text: &str) -> String {
-    match provider {
-        Provider::Gmail => text.to_string(),
-        Provider::Icloud => text.replace("Gmail", provider.name()),
+/// Whose mail this is, for the system prompt.
+fn whose(scope: &Scope) -> String {
+    let Some(home) = scope.accounts.first() else { return String::new() };
+    if !scope.several() {
+        return format!("You work in {}'s {} through the tools here; this chat is the main way they use their email.", home.email, home.provider.name());
     }
+    let list: Vec<String> = scope
+        .accounts
+        .iter()
+        .map(|a| {
+            let on_screen = if a.id == home.id { ", on screen now" } else { "" };
+            let importing = if a.initial_sync_done { "" } else { ", still being brought in, so some of its mail may be missing" };
+            format!("- {} ({}{on_screen}{importing})", a.email, a.provider.name())
+        })
+        .collect();
+    format!(
+        "You work in all of the user's email accounts through the tools here; this chat is the main way they use their email. Their accounts:
+{}
+
+Working across accounts:
+- Lookups cover every account unless you pass account. Do that unless the user names one: \"my inbox\" or \"my flights\" means all of their accounts, not only the one on screen.
+- Each email says which account it's in. When an answer draws on more than one account, say which account each thing came from.
+- Changes to emails happen in the account each email is in, and a reply is sent from the account that received the email. One call can cover emails from several accounts.
+- Folders, Junk sections, sender rules and blocks belong to one account. When the matches for a new folder are in several accounts, call create_smart_folder once for each of those accounts. file_emails files each email into its own account's folder of that name, which has to exist there.",
+        list.join("\n")
+    )
 }
 
-fn system_prompt(account: &str, provider: Provider) -> String {
-    let provider = provider.name();
+fn system_prompt(scope: &Scope) -> String {
+    let whose = whose(scope);
     format!(
-        "You are pgeon, the email assistant in a desktop mail app. You work in {account}'s {provider} through the tools here; this chat is the main way they use their email.
+        "You are pgeon, the email assistant in a desktop mail app. {whose}
 
 Every new email is triaged by Claude one of two ways: important (stays in the inbox) or junk (archived out of the inbox into a section of Junk: Junk/Promotions, Junk/Newsletters, Junk/Notifications or Junk/Social, unless a Junk rule of the user's claims it first). When unsure, triage keeps it important. Nothing is ever deleted. find_emails returns each email's bucket (\"promotion\" means junk) and a one-line reason.
 
@@ -1088,19 +1297,18 @@ pub async fn ask(
         _ => return Err("Ask a question first.".into()),
     };
     let cred = ai::credential_async().await?;
-    let (account, account_id, provider, model) = {
+    let (scope, model) = {
         let state = app.state::<AppState>();
         let session = state.session().await.map_err(|e| format!("{e:#}"))?;
         let db = state.db.lock().unwrap();
         let model = db.ai_model().ok().flatten().unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
-        (session.email.clone(), session.account_id, session.mail.provider(), model)
+        (Scope::all(&db, session.account_id)?, model)
     };
     let client = ai::client(Duration::from_secs(10 * 60))?;
-    let system = system_prompt(&account, provider);
+    let system = system_prompt(&scope);
     let now = chrono::Local::now();
     let dated = format!("It is now {} ({}).", now.format("%Y-%m-%d %H:%M"), now.format("%A"));
-    let tools: Value =
-        serde_json::from_str(&in_words_of(provider, &tools().to_string())).map_err(|e| e.to_string())?;
+    let tools = tools(&scope)?;
 
     let result = async {
         if !waiting.is_empty() {
@@ -1163,7 +1371,7 @@ pub async fn ask(
                 return Ok(calls
                     .into_iter()
                     .filter(|(_, n, _)| is_write(n))
-                    .map(|(id, tool, input)| describe(&db, account_id, id, tool, &input))
+                    .map(|(id, tool, input)| describe(&db, &scope, id, tool, &input))
                     .collect());
             }
 
@@ -1577,7 +1785,7 @@ pub async fn delete_smart_rule(state: tauri::State<'_, AppState>, folder_id: i64
 pub async fn chat_email(state: tauri::State<'_, AppState>, id: String) -> Result<Option<EmailRow>> {
     let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
-    Ok(email_rows(&db, account_id, &[id]).into_iter().next())
+    Ok(email_rows(&db, &Scope::all(&db, account_id)?, &[id]).into_iter().next())
 }
 
 /// The emails in one folder or Junk section, for its screen.
@@ -1589,7 +1797,7 @@ pub async fn list_folder_emails(
 ) -> Result<Value> {
     let account_id = account(&state).await?;
     let db = state.db.lock().unwrap();
-    find_emails(&db, account_id, &json!({ "folder": folder, "box": "any", "limit": limit.unwrap_or(50) }))
+    find_emails(&db, &Scope::only(&db, account_id)?, &json!({ "folder": folder, "box": "any", "limit": limit.unwrap_or(50) }))
 }
 
 #[cfg(test)]
@@ -1631,16 +1839,101 @@ mod tests {
     #[test]
     fn finds_by_bucket_and_filter() {
         let (db, account) = seeded();
-        let v = find_emails(&db, account, &json!({ "about": "x", "box": "important" })).unwrap();
+        let scope = Scope::all(&db, account).unwrap();
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "box": "important" })).unwrap();
         // Untriaged mail counts as important until Claude has looked.
         assert_eq!(v["total"], 3);
-        let v = find_emails(&db, account, &json!({ "about": "x", "box": "junk" })).unwrap();
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "box": "junk" })).unwrap();
         assert_eq!(v["emails"][0]["subject"], "50% off everything");
-        let v = find_emails(&db, account, &json!({ "about": "x", "from": "ANA" })).unwrap();
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "from": "ANA" })).unwrap();
         assert_eq!(v["total"], 1);
-        let v = find_emails(&db, account, &json!({ "about": "x", "text": "receipt" })).unwrap();
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "text": "receipt" })).unwrap();
         assert_eq!(v["emails"][0]["from"], "receipts@store.example");
-        assert!(find_emails(&db, account, &json!({ "about": "x", "box": "nowhere" })).is_err());
+        assert!(find_emails(&db, &scope, &json!({ "about": "x", "box": "nowhere" })).is_err());
+    }
+
+    /// A second account beside `seeded`'s, holding an email whose id the first
+    /// account also uses, and a folder whose label id it also uses.
+    fn with_another() -> (Db, i64, i64) {
+        let (db, home) = seeded();
+        let other = db.upsert_account(&Address::parse("me@icloud.com").unwrap()).unwrap();
+        db.set_provider(other, crate::mail::Provider::Icloud).unwrap();
+        for (id, from, subject) in [("m0", "bo@friends.example", "Lunch on Sunday?"), ("x1", "air@fly.example", "Your ticket")] {
+            let sender = db.touch_sender(other, &Address::parse(from).unwrap(), 1000).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO messages (account_id, gmail_message_id, gmail_thread_id, sender_id,
+                         subject, snippet, received_at, placement, label_ids, is_unread, created_at, updated_at)
+                     VALUES (?1, ?2, ?2, ?3, ?4, '', 5000, 'inbox', '[\"INBOX\",\"UNREAD\"]', 1, 0, 0)",
+                    params![other, id, sender, subject],
+                )
+                .unwrap();
+        }
+        let flights = db.upsert_folder(other, "Flights", "Label_1").unwrap();
+        db.set_message_folder(other, "x1", Some(flights)).unwrap();
+        (db, home, other)
+    }
+
+    #[test]
+    fn lookups_cover_every_account_and_say_which() {
+        let (db, home, other) = with_another();
+        let scope = Scope::all(&db, home).unwrap();
+
+        let v = find_emails(&db, &scope, &json!({ "about": "x" })).unwrap();
+        assert_eq!(v["total"], 4);
+        assert_eq!(v["total_by_account"], json!({ "me@gmail.com": 3, "me@icloud.com": 1 }));
+        assert_eq!(v["emails"][0]["subject"], "Lunch on Sunday?");
+        assert_eq!(v["emails"][0]["account"], "me@icloud.com");
+        assert_eq!(v["emails"][0]["id"], format!("{other}:m0"));
+        assert_eq!(v["emails"][1]["id"], "m3", "the chat's own account keeps bare ids");
+
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "account": "ME@icloud.com" })).unwrap();
+        assert_eq!(v["total"], 1);
+        assert!(find_emails(&db, &scope, &json!({ "about": "x", "account": "who@x.example" })).is_err());
+
+        // The same label id in both accounts is two different folders.
+        let v = find_emails(&db, &scope, &json!({ "about": "x", "folder": "Flights" })).unwrap();
+        assert_eq!((v["total"].as_i64(), v["emails"][0]["subject"].as_str()), (Some(1), Some("Your ticket")));
+        assert!(find_emails(&db, &scope, &json!({ "about": "x", "folder": "Nope" })).is_err());
+
+        let v = per_account(&scope, &json!({}), |id| overview(&db, id)).unwrap();
+        assert_eq!(v["accounts"][0]["account"], "me@gmail.com");
+        assert_eq!(v["accounts"][1]["important_unread"], 1);
+
+        // A folder's own screen still shows one account.
+        let only = Scope::only(&db, home).unwrap();
+        assert_eq!(find_emails(&db, &only, &json!({ "box": "any" })).unwrap()["total"], 4);
+    }
+
+    #[test]
+    fn a_change_says_which_account_it_is_in() {
+        let (db, home, other) = with_another();
+        let scope = Scope::all(&db, home).unwrap();
+        let theirs = format!("{other}:m0");
+        let p = describe(&db, &scope, "t".into(), "archive_emails".into(), &json!({ "ids": ["m0", theirs] }));
+        let subjects: Vec<&str> = p.emails.iter().map(|e| e.subject.as_str()).collect();
+        assert_eq!(subjects, ["Dinner Friday?", "Lunch on Sunday?"]);
+        let p = describe(&db, &scope, "t".into(), "send_reply".into(), &json!({ "id": theirs, "body": "Yes" }));
+        assert_eq!(p.title, "Send this reply from me@icloud.com");
+        let p = describe(&db, &scope, "t".into(), "block_sender".into(), &json!({ "email": "a@b.example", "account": "me@icloud.com" }));
+        assert_eq!(p.title, "Block a@b.example in me@icloud.com");
+    }
+
+    #[test]
+    fn the_tools_offer_accounts_only_when_there_are_several() {
+        let (db, home) = seeded();
+        let one = tools(&Scope::all(&db, home).unwrap()).unwrap().to_string();
+        assert!(!one.contains("\"account\"") && one.contains("Gmail"));
+
+        let (db, home, _) = with_another();
+        let scope = Scope::all(&db, home).unwrap();
+        let several = tools(&scope).unwrap();
+        let tool = |name: &str| several.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().clone();
+        assert_eq!(tool("find_emails")["input_schema"]["properties"]["account"]["enum"], json!(["me@gmail.com", "me@icloud.com"]));
+        assert!(tool("create_smart_folder")["input_schema"]["required"].as_array().unwrap().contains(&json!("account")));
+        assert!(tool("archive_emails")["input_schema"]["properties"]["account"].is_null());
+        let prompt = system_prompt(&scope);
+        assert!(prompt.contains("me@gmail.com (Gmail, on screen now") && prompt.contains("me@icloud.com (iCloud Mail"));
     }
 
     #[test]
@@ -1655,13 +1948,14 @@ mod tests {
     #[test]
     fn a_change_is_described_with_the_emails_it_touches() {
         let (db, account) = seeded();
-        let p = describe(&db, account, "t1".into(), "archive_emails".into(), &json!({ "ids": ["m1", "m2"] }));
+        let scope = Scope::all(&db, account).unwrap();
+        let p = describe(&db, &scope, "t1".into(), "archive_emails".into(), &json!({ "ids": ["m1", "m2"] }));
         assert_eq!(p.title, "Archive 2 emails");
         assert_eq!(p.emails.len(), 2);
-        let p = describe(&db, account, "t2".into(), "send_reply".into(), &json!({ "id": "m0", "body": "Yes!" }));
+        let p = describe(&db, &scope, "t2".into(), "send_reply".into(), &json!({ "id": "m0", "body": "Yes!" }));
         assert_eq!(p.body.as_deref(), Some("Yes!"));
         assert_eq!(p.emails[0].subject, "Dinner Friday?");
-        let p = describe(&db, account, "t3".into(), "move_emails".into(), &json!({ "ids": ["m2"], "category": "junk" }));
+        let p = describe(&db, &scope, "t3".into(), "move_emails".into(), &json!({ "ids": ["m2"], "category": "junk" }));
         assert_eq!(p.title, "Move 1 email to Junk");
     }
 

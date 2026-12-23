@@ -9,6 +9,8 @@ import { toast, toastError } from '../lib/toasts';
 /** What the reader needs to know about an email before its body arrives. */
 export interface ReaderEmail {
   id: string;
+  /** The account it's in, when it was opened from the chat and there are several. */
+  account?: string;
   fromName: string | null;
   from: string;
   subject: string | null;
@@ -163,6 +165,7 @@ export function Reader({
           <div>
             <strong>{name}</strong>
             <span>{email.fromName ? email.from : ''}</span>
+            {email.account && <span>In {email.account}</span>}
           </div>
           <time>{new Date(email.receivedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
         </div>

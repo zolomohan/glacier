@@ -65,6 +65,21 @@ pub(crate) async fn acting_as<T>(session: Arc<Session>, work: impl std::future::
     ACTING.scope(session, work).await
 }
 
+/// How an email in another account than the one on screen is named, wherever
+/// the app and Claude pass emails around. Its own id isn't enough: a mailing
+/// that reached two iCloud accounts has the same one in both.
+pub(crate) fn email_ref(account_id: i64, id: &str) -> String {
+    format!("{account_id}:{id}")
+}
+
+/// An email's account, if the reference names one, and its own id.
+pub(crate) fn split_ref(email: &str) -> (Option<i64>, &str) {
+    match email.split_once(':') {
+        Some((account, id)) if account.parse::<i64>().is_ok() => (account.parse().ok(), id),
+        _ => (None, email),
+    }
+}
+
 pub struct AppState {
     pub db: Arc<Mutex<Db>>,
     pub auth: Arc<AuthClient>,
@@ -117,6 +132,20 @@ impl AppState {
         let id = id.ok_or_else(|| anyhow!("{email} isn't connected."))?;
         let mut open = self.open.lock().await;
         self.open_in(&mut open, id)
+    }
+
+    /// The account an email is in, and its id there. A bare id is in the
+    /// account on screen; one from another account says which (`email_ref`).
+    pub(crate) async fn session_of(&self, email: &str) -> Result<(Arc<Session>, String)> {
+        let (account, id) = split_ref(email);
+        let session = match account {
+            Some(account) => {
+                let mut open = self.open.lock().await;
+                self.open_in(&mut open, account)?
+            }
+            None => self.session().await?,
+        };
+        Ok((session, id.to_string()))
     }
 
     /// Opens an account, or finds it already open.
@@ -728,8 +757,8 @@ pub async fn get_message_body(
     state: tauri::State<'_, AppState>,
     message_id: String,
 ) -> CmdResult<MessageBody> {
-    let session = match state.session().await {
-        Ok(s) => s,
+    let (session, message_id) = match state.session_of(&message_id).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
     };
     let message = match session.mail.get_message_full(&message_id).await {
@@ -761,8 +790,8 @@ pub async fn open_attachment(
 ) -> CmdResult<String> {
     use tauri::Manager;
     use tauri_plugin_opener::OpenerExt;
-    let session = match state.session().await {
-        Ok(s) => s,
+    let (session, message_id) = match state.session_of(&message_id).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
     };
     let (info, bytes) = match session.mail.attachment(&message_id, &part).await {
@@ -1444,8 +1473,8 @@ pub async fn archive_message(
 
 #[tauri::command]
 pub async fn trash_message(state: tauri::State<'_, AppState>, message_id: String) -> CmdResult<()> {
-    let session = match state.session().await {
-        Ok(s) => s,
+    let (session, message_id) = match state.session_of(&message_id).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
     };
     if let Err(e) = session.mail.trash(&message_id).await {
@@ -1493,15 +1522,15 @@ async fn modify(
     add: &[&str],
     remove: &[&str],
 ) -> CmdResult<()> {
-    let session = match state.session().await {
-        Ok(s) => s,
+    let (session, message_id) = match state.session_of(message_id).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
     };
-    if let Err(e) = session.mail.modify_message(message_id, add, remove).await {
+    if let Err(e) = session.mail.modify_message(&message_id, add, remove).await {
         return fail(e);
     }
     let db = state.db.lock().unwrap();
-    if let Err(e) = db.apply_labels(session.account_id, message_id, add, remove) {
+    if let Err(e) = db.apply_labels(session.account_id, &message_id, add, remove) {
         tracing::warn!("could not mirror a label change locally: {e:#}");
     }
     Ok(())
@@ -1522,8 +1551,8 @@ pub async fn reply(
     message_id: String,
     body: String,
 ) -> CmdResult<()> {
-    let session = match state.session().await {
-        Ok(s) => s,
+    let (session, message_id) = match state.session_of(&message_id).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
     };
 
@@ -1825,8 +1854,8 @@ pub async fn set_category(
     message_id: String,
     category: String,
 ) -> CmdResult<Correction> {
-    let session = match state.session().await {
-        Ok(s) => s,
+    let (session, message_id) = match state.session_of(&message_id).await {
+        Ok(x) => x,
         Err(e) => return fail(e),
     };
     let Some(to) = crate::triage::Category::parse(&category) else {
@@ -1973,6 +2002,23 @@ mod tests {
         })
         .await;
         assert_eq!(state.session().await.unwrap().email, "me@icloud.com");
+    }
+
+    #[tokio::test]
+    async fn an_email_is_acted_on_in_its_own_account() {
+        let state = state();
+        let gmail = state.session().await.unwrap();
+        let icloud = state.session_for(Some("me@icloud.com")).await.unwrap();
+
+        let (session, id) = state.session_of("18c2f0").await.unwrap();
+        assert_eq!((session.account_id, id.as_str()), (gmail.account_id, "18c2f0"));
+        let (session, id) = state.session_of(&email_ref(icloud.account_id, "ic01")).await.unwrap();
+        assert_eq!((session.account_id, id.as_str()), (icloud.account_id, "ic01"));
+        assert!(state.session_of("99:ic01").await.is_err(), "an account that has gone");
+
+        // A chat begun in the other account keeps its bare ids there.
+        let (session, _) = acting_as(icloud.clone(), state.session_of("ic01")).await.unwrap();
+        assert_eq!(session.account_id, icloud.account_id);
     }
 
     #[test]

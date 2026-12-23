@@ -134,7 +134,11 @@ export interface Correction {
 
 /** One email as Claude and the chat's cards see it. */
 export interface EmailRow {
+  /** Its id, or `account:id` when it's in another account than the one on
+   *  screen. Either opens and changes it. */
   id: string;
+  /** The address of the account it's in, when there are several. */
+  account?: string;
   from_name: string | null;
   from: string;
   subject: string;
