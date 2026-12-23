@@ -1861,7 +1861,7 @@ pub async fn set_gatekeeper_mode(
 
 // ---- helpers ----
 
-fn open_url(app: &tauri::AppHandle, url: &str) -> Result<()> {
+pub(crate) fn open_url(app: &tauri::AppHandle, url: &str) -> Result<()> {
     tauri_plugin_opener::OpenerExt::opener(app)
         .open_url(url, None::<&str>)
         .map_err(|e| anyhow!("couldn't open the browser: {e}"))

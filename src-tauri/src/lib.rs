@@ -18,6 +18,31 @@ pub mod trust;
 
 use tauri::Manager;
 
+/// Opens the window tauri.conf.json describes. It's made here and not by Tauri
+/// so that a link pressed in an email, which asks for a window of its own, goes
+/// to the browser instead.
+fn open_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let config = app.config().app.windows.first().expect("tauri.conf.json has a window").clone();
+    let handle = app.clone();
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .on_new_window(move |url, _| {
+            if leaves_the_app(url.scheme()) {
+                if let Err(e) = commands::open_url(&handle, url.as_str()) {
+                    tracing::warn!("could not open a link: {e:#}");
+                }
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    Ok(())
+}
+
+/// The links an email may open. A sender writes these, so nothing that could
+/// reach a file or start some other app.
+fn leaves_the_app(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "mailto")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -38,6 +63,7 @@ pub fn run() {
             chat::ensure_table(&db)?;
             let auth = auth::AuthClient::new()?;
             app.manage(commands::AppState::new(db, auth));
+            open_window(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -112,4 +138,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn emails_open_only_web_and_mail_links() {
+        for ok in ["http", "https", "mailto"] {
+            assert!(super::leaves_the_app(ok), "{ok}");
+        }
+        for no in ["file", "javascript", "data", "about", "tauri", "facetime", "x-apple.systempreferences"] {
+            assert!(!super::leaves_the_app(no), "{no}");
+        }
+    }
 }

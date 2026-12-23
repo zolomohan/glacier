@@ -3,11 +3,25 @@ import { Icon } from './Icon';
 import type { MessageBody } from '../lib/api';
 
 /**
- * A message body. HTML mail goes into a sandboxed iframe with no allowances
- * (no scripts, forms or same-origin access), so nothing in a message can
- * reach the app around it. A second CSP inside the frame blocks remote
+ * A message body. HTML mail goes into a sandboxed iframe with no scripts,
+ * forms or same-origin access, so nothing in a message can reach the app
+ * around it. It may only ask for a new window, which is what a pressed link
+ * does; the app answers by opening the link in the browser (lib.rs). A second CSP inside the frame blocks remote
  * images, which are how senders learn you opened something, until asked.
  */
+/** The message with every link asking for a new window, whatever it says
+ *  itself: one that didn't would load its page in place of the email. Pointing
+ *  at a link shows where it really goes. */
+function withLinksOut(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  for (const base of doc.querySelectorAll('base')) base.removeAttribute('target');
+  for (const a of doc.querySelectorAll('a[href], area[href]')) {
+    a.setAttribute('target', '_blank');
+    a.setAttribute('title', a.getAttribute('href') ?? '');
+  }
+  return doc.documentElement.outerHTML;
+}
+
 export function EmailBody({ body }: { body: MessageBody | null }) {
   const [showImages, setShowImages] = useState(false);
   const html = body?.html;
@@ -30,7 +44,7 @@ export function EmailBody({ body }: { body: MessageBody | null }) {
   pre { white-space: pre-wrap; }
 </style>
 </head>
-<body>${html}</body>
+<body>${withLinksOut(html)}</body>
 </html>`;
   }, [html, showImages]);
 
@@ -46,7 +60,7 @@ export function EmailBody({ body }: { body: MessageBody | null }) {
             <button onClick={() => setShowImages(true)}>Show images</button>
           </div>
         )}
-        <iframe key={srcDoc.length + (showImages ? '-img' : '')} title="Message" sandbox="" srcDoc={srcDoc} />
+        <iframe key={srcDoc.length + (showImages ? '-img' : '')} title="Message" sandbox="allow-popups" srcDoc={srcDoc} />
       </div>
     );
   }
