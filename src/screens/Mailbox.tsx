@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type Pointer
 import { createPortal } from 'react-dom';
 import { Icon } from '../components/Icon';
 import { Button } from '../components/ui';
+import { FolderPath, RuleButton } from '../components/FolderPath';
 import { Avatar } from '../components/ChatParts';
 import { MenuList, Popover, type MenuEntry } from '../components/Popover';
 import { PanelHeader } from '../components/Shell';
-import type { Route } from '../components/Sidebar';
+import { folderRoute, type Route } from '../components/Sidebar';
 import { Reader, type ReaderEmail } from '../components/Reader';
-import { api, CATEGORY_LABEL, CODES_FOLDER, errorText, JUNK_PREFIX, when, type BulkChange, type Category, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
+import { api, CATEGORY_LABEL, errorText, when, type BulkChange, type Category, type Counts, type Folder, type MessageSummary, type SmartRule, type View } from '../lib/api';
 import { dragToAgent } from '../lib/dragEmail';
 import { toast, toastError } from '../lib/toasts';
 
@@ -35,8 +36,8 @@ export const toReader = (m: MessageSummary): ReaderEmail => ({
 /**
  * A mail screen: the list Claude sorted on the left, the open email on the
  * right. Searching is the same screen with the field in place of the title
- * and the tabs saying where to look. A folder Claude keeps filled says what it's filling it with, and
- * offers to stop.
+ * and the tabs saying where to look. A folder Claude keeps filled has a button by its name that
+ * says what goes in it, and offers to stop.
  */
 export function Mailbox({
   view: given,
@@ -44,6 +45,7 @@ export function Mailbox({
   counts,
   onNavigate,
   folder,
+  folders,
   rule,
   refreshKey,
   onAsk,
@@ -57,6 +59,8 @@ export function Mailbox({
   counts: Counts | null;
   onNavigate: (route: Route) => void;
   folder?: Folder;
+  /** Every folder, to open the ones above this one from its title. */
+  folders: Folder[];
   rule?: SmartRule;
   /** Bumped when mail changed elsewhere (a sync, the chat). */
   refreshKey: number;
@@ -122,8 +126,7 @@ export function Mailbox({
     return () => window.clearTimeout(t);
   }, [load, refreshKey, query]);
 
-  const junk = folder?.name.startsWith(JUNK_PREFIX) ?? false;
-  const title = folder ? (junk ? folder.name.slice(JUNK_PREFIX.length) : folder.name) : TITLES[key as MailView] ?? key;
+  const title = folder ? folder.name.slice(folder.name.lastIndexOf('/') + 1) : TITLES[key as MailView] ?? key;
   const tabs = searching ? VIEWS : null;
   const tabCount: Partial<Record<MailView, number>> = searching
     ? {}
@@ -362,7 +365,14 @@ export function Mailbox({
               />
             </label>
           ) : (
-            <h2>{title}</h2>
+            <>
+              {folder ? (
+                <FolderPath name={folder.name} folders={folders} onOpen={(f) => onNavigate(folderRoute(f.id))} heading />
+              ) : (
+                <h2>{title}</h2>
+              )}
+              {rule && <RuleButton key={rule.id} rule={rule} onStop={() => void stopFiling()} />}
+            </>
           )}
         </PanelHeader>
         {tabs && (
@@ -382,21 +392,6 @@ export function Mailbox({
           </div>
         )}
         <div className="mail-rows">
-          {rule && (
-            <div className="mail-rule">
-              <p>
-                Claude files new mail here when it's <em>{lowerFirst(rule.description)}</em>
-              </p>
-              <Button size="sm" onClick={stopFiling}>
-                Stop filing
-              </Button>
-            </div>
-          )}
-          {folder?.name === CODES_FOLDER && !searching && (
-            <div className="mail-rule">
-              <p>One-time codes and verification emails. Each one moves to Junk → Codes 3 days after it arrives.</p>
-            </div>
-          )}
           {error && <p className="mail-error">{error}</p>}
           {messages === null && !error && <ListSkeleton />}
           {messages?.length === 0 && (
@@ -433,7 +428,7 @@ export function Mailbox({
         ) : (
           <div className="reader-empty">
             <Icon name={searching ? 'search' : 'inbox'} size={84} strokeWidth={0.6} />
-            <p>{searching ? 'Find any email by who sent it or what it says' : unread > 0 ? `${unread} unread ${unread === 1 ? 'email' : 'emails'}` : 'No email open'}</p>
+            <p>{searching ? 'Search by sender or words' : unread > 0 ? `${unread} unread ${unread === 1 ? 'email' : 'emails'}` : 'No email open'}</p>
           </div>
         )}
         {chosen.length > 1 && (
@@ -547,5 +542,3 @@ function ListSkeleton() {
     </div>
   );
 }
-
-const lowerFirst = (s: string) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : s);

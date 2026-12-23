@@ -246,7 +246,6 @@ export function Reader({
               tone="ghost"
               icon="sparkles"
               onClick={() => onAsk(email)}
-              title="Have Claude draft it in the chat"
             >
               Draft with Claude
             </Button>

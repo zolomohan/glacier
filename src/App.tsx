@@ -481,7 +481,7 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
               {account.needs_sign_in && (
                 <div className="sign-in-bar" role="status">
                   <Icon name="alert-circle" size={14} strokeWidth={2.2} />
-                  <p>{PROVIDER_NAME[account.provider]} needs you to sign in again before new mail can arrive.</p>
+                  <p>Sign in to {PROVIDER_NAME[account.provider]} again to get new mail</p>
                   <Button tone="primary" size="sm" onClick={() => void connect(account.provider, account.email)} disabled={connecting}>
                     {connecting ? 'Waiting for Google…' : 'Sign in'}
                   </Button>
@@ -499,6 +499,7 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
                 counts={counts}
                 onNavigate={go}
                 folder={folder}
+                folders={folders}
                 rule={folderId !== null ? rules.find((r) => r.folderId === folderId) : undefined}
                 refreshKey={refreshKey}
                 onAsk={askAbout}

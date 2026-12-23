@@ -42,7 +42,7 @@ export function EmailBody({ body }: { body: MessageBody | null }) {
         {!showImages && (
           <div className="mail-images">
             <Icon name="eye-off" size={14} />
-            <span>Remote images are blocked. They can tell the sender you opened this.</span>
+            <span>Images blocked to stop tracking</span>
             <button onClick={() => setShowImages(true)}>Show images</button>
           </div>
         )}

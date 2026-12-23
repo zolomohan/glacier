@@ -70,7 +70,6 @@ export function Sidebar({
   const item = (id: Route, label: string, icon: string, count?: number, tip?: string, folder?: Folder) => (
     <NavItem key={id} label={label} icon={icon} count={count} tip={tip} drag={folder && [folder.name]} active={route === id} onClick={() => onNavigate(id)} />
   );
-  const filled = (f: Folder) => (smart.has(f.id) ? 'Claude keeps this filled' : undefined);
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
@@ -103,7 +102,7 @@ export function Sidebar({
       <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
           {item('important', 'Important', 'inbox', counts?.important_unread)}
-          {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'One-time codes and verification emails. Each moves to Junk after 3 days', codes)}
+          {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'Moves to Junk after 3 days', codes)}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
         </nav>
@@ -113,22 +112,21 @@ export function Sidebar({
             folders={smartOwn}
             route={route}
             onNavigate={onNavigate}
-            tip={filled}
             storageKey="closedSmartFolders"
             groupOrphans
           />
-          <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} tip="Ask Claude to make one" />
+          <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} inTree />
         </NavGroup>
 
         {plain.length > 0 && (
           <NavGroup label="Folders" storageKey="folders">
-            <FolderTree folders={plain} route={route} onNavigate={onNavigate} tip={() => undefined} storageKey="closedFolders" />
+            <FolderTree folders={plain} route={route} onNavigate={onNavigate} storageKey="closedFolders" />
           </NavGroup>
         )}
 
         {junk.length > 0 && (
           <NavGroup label="Junk" storageKey="junk">
-            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, filled(f), f))}
+            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, undefined, f))}
           </NavGroup>
         )}
       </div>
@@ -157,14 +155,12 @@ function FolderTree({
   folders,
   route,
   onNavigate,
-  tip,
   storageKey,
   groupOrphans = false,
 }: {
   folders: Folder[];
   route: Route;
   onNavigate: (route: Route) => void;
-  tip: (f: Folder) => string | undefined;
   storageKey: string;
   groupOrphans?: boolean;
 }) {
@@ -212,12 +208,12 @@ function FolderTree({
             label={parent ? name.slice(parent.length + 1) : name}
             icon={kids && open ? 'folder-open' : 'folder'}
             count={f?.unread_count}
-            tip={f ? tip(f) : undefined}
             depth={depth}
             drag={f ? [f.name] : within(name)}
             active={route === id}
             onClick={() => (id ? onNavigate(id) : toggle(name))}
             onToggle={kids ? () => toggle(name) : undefined}
+            inTree
             open={open}
           />
           {kids > 0 && open && render(name, depth + 1)}
@@ -237,6 +233,7 @@ function NavItem({
   drag,
   onToggle,
   open,
+  inTree = false,
   onClick,
 }: {
   label: string;
@@ -249,12 +246,14 @@ function NavItem({
   drag?: string[];
   onToggle?: () => void;
   open?: boolean;
+  /** Keeps the chevron's place on the left, so icons line up without one. */
+  inTree?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
-      className={`nav-item ${active ? 'is-active' : ''}`}
-      style={depth ? { paddingLeft: 8 + depth * 16 } : undefined}
+      className={`nav-item ${active ? 'is-active' : ''} ${inTree ? 'in-tree' : ''}`}
+      style={depth ? { paddingLeft: 4 + depth * 16 } : undefined}
       aria-current={active ? 'page' : undefined}
       aria-expanded={onToggle ? open : undefined}
       data-tip={tip}
@@ -263,7 +262,7 @@ function NavItem({
     >
       {onToggle ? (
         <span
-          className="nav-twisty"
+          className={`nav-chevron ${open ? 'is-open' : ''}`}
           role="button"
           aria-label={open ? 'Fold away' : 'Show subfolders'}
           onClick={(e) => {
@@ -271,26 +270,14 @@ function NavItem({
             onToggle();
           }}
         >
-          <Icon name={icon} size={14} strokeWidth={2.2} />
+          <Icon name="chevron-right" size={12} strokeWidth={2.4} />
         </span>
       ) : (
-        <Icon name={icon} size={14} strokeWidth={2.2} />
+        inTree && <span className="nav-chevron" aria-hidden />
       )}
+      <Icon name={icon} size={14} strokeWidth={2.2} />
       <span className="nav-label">{label}</span>
       {!!count && <span className="nav-count">{count > 999 ? '999+' : count}</span>}
-      {onToggle && (
-        <span
-          className="nav-twisty nav-chevron"
-          role="button"
-          aria-label={open ? 'Fold away' : 'Show subfolders'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggle();
-          }}
-        >
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} strokeWidth={2.2} />
-        </span>
-      )}
     </button>
   );
 }
@@ -316,10 +303,8 @@ function NavGroup({ label, storageKey, children }: { label: string; storageKey: 
   return (
     <section className={`nav-group ${open ? '' : 'is-closed'}`}>
       <button className="nav-group-label" onClick={toggle} aria-expanded={open}>
+        <Icon name="chevron-right" size={12} strokeWidth={2.4} />
         {label}
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
-          <path d="M5.2 6.6c-.3-.4 0-.9.4-.9h4.8c.5 0 .7.5.4.9L8.4 9.9a.5.5 0 0 1-.8 0z" />
-        </svg>
       </button>
       {/* 0fr to 1fr: the only height CSS can animate to without measuring. */}
       <div className="nav-fold">
@@ -427,8 +412,7 @@ function SideCard({ onOpen }: { onOpen: () => void }) {
     <div className="side-card">
       <button className="side-card-open" onClick={onOpen}>
         <CardArt />
-        <strong>What's new in pgeon</strong>
-        <span>Folders that Claude keeps filled for you</span>
+        <strong>Try smart folders</strong>
       </button>
       <button
         className="round side-card-close"

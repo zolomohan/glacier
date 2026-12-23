@@ -144,7 +144,7 @@ function ApplyPicker() {
         className={`picker ${open ? 'is-open' : ''}`}
         aria-expanded={open}
         aria-label={`Changes: ${auto ? 'applied automatically' : 'ask first'}`}
-        data-tip={auto ? 'Changes apply without asking' : 'Nothing changes in your mail until you apply it'}
+        data-tip={auto ? 'Changes apply on their own' : 'You approve every change'}
         data-tip-key="⇧Tab"
         onClick={() => setOpen((o) => !o)}
       >
@@ -185,7 +185,7 @@ function ModelPicker({ ai, onChanged }: { ai: AiInfo; onChanged: () => Promise<v
         className={`picker ${open ? 'is-open' : ''}`}
         aria-expanded={open}
         aria-label={`Model: ${modelName(ai.model)}`}
-        data-tip="Answers you and sorts your mail"
+        data-tip="Model"
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name="sparkles" size={14} strokeWidth={2.2} />

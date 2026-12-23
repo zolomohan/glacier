@@ -169,10 +169,11 @@
 .nav-item svg { flex-shrink: 0; }
 .nav-item:hover { background: var(--row-hover); color: var(--ink-strong); }
 .nav-item.is-active { background: var(--surface-3); color: var(--ink-strong); }
-.nav-twisty { display: inline-flex; border-radius: var(--r-sm); }
-.nav-chevron { color: var(--ink-3, var(--ink-2)); opacity: 0.7; }
-.nav-item:hover .nav-chevron { opacity: 1; }
-.nav-twisty:hover { background: var(--surface-3); }
+.nav-item.in-tree { padding-left: 4px; }
+.nav-chevron { display: grid; place-items: center; flex-shrink: 0; width: 16px; height: 20px; margin-right: -4px; border-radius: var(--r-xs); color: var(--ink-3); }
+.nav-chevron svg { transition: transform var(--fast) var(--ease); }
+.nav-chevron.is-open svg { transform: rotate(90deg); }
+.nav-chevron[role]:hover { background: var(--raised-active); color: var(--ink-strong); }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-count { font-size: var(--text-2xs); font-weight: var(--weight-normal); color: var(--ink-2); }
 
@@ -181,10 +182,10 @@
   display: flex;
   align-items: center;
   gap: var(--s-1);
-  width: calc(100% - 5px);
+  width: 100%;
   height: var(--control-md);
-  margin: 0 0 1px 5px;
-  padding: 0 4px;
+  margin-bottom: 1px;
+  padding: 0 6px;
   border-radius: var(--r-md);
   color: var(--ink-2);
   font-size: var(--text-xs);
@@ -192,8 +193,8 @@
   cursor: default;
 }
 .nav-group-label:hover { background: var(--row-hover); color: var(--ink-strong); }
-.nav-group-label svg { color: var(--ink-4); transition: transform var(--fast) var(--ease); }
-.nav-group.is-closed .nav-group-label svg { transform: rotate(-90deg); }
+.nav-group-label svg { flex-shrink: 0; margin-right: 2px; color: var(--ink-3); transform: rotate(90deg); transition: transform var(--fast) var(--ease); }
+.nav-group.is-closed .nav-group-label svg { transform: none; }
 .nav-fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--base) var(--ease), opacity var(--base) var(--ease); }
 .nav-fold > .nav { overflow: hidden; }
 .nav-group.is-closed .nav-fold { grid-template-rows: 0fr; opacity: 0; }
@@ -216,8 +217,7 @@
   overflow: hidden;
   cursor: default;
 }
-.side-card-open strong { margin: 10px 12px 6px; font-weight: inherit; color: var(--ink); }
-.side-card-open span { padding: 0 12px; }
+.side-card-open strong { margin: 10px 12px 2px; font-weight: inherit; color: var(--ink); }
 .card-art { width: 198px; height: 104px; stroke-width: 0.8; color: var(--ink-2); }
 .card-art .is-faint { color: var(--line-soft); stroke: var(--line-soft); }
 .card-art .is-bright { fill: var(--ink); stroke: none; }
@@ -240,6 +240,20 @@
 .has-toggle .panel-title { padding-left: 8px; }
 .is-desktop .is-bare .panel-head.has-toggle { padding-left: 82px; }
 .panel-title h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--ink); }
+/* A folder's place: the folders above it, quiet, then its own name. */
+.crumbs { display: flex; align-items: center; gap: 3px; min-width: 0; color: var(--ink-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.crumbs svg { flex-shrink: 0; }
+.crumbs > svg:first-child { margin-right: 4px; }
+.crumbs .crumb-sep { color: var(--ink-4); }
+.crumb { flex: 0 1 auto; min-width: 24px; padding: 2px 5px; border-radius: var(--r-sm); font: inherit; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+button.crumb:hover { background: var(--surface-3); color: var(--ink-strong); }
+.crumbs :is(h2, .crumb-leaf) { flex: 0 1 auto; min-width: 48px; padding: 0 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; color: var(--ink-strong); }
+.crumbs > svg:first-child + :is(h2, .crumb, .crumb-leaf) { padding-left: 2px; }
+.rule-button { margin-left: 2px; }
+.rule-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-5); padding: 14px; font-size: var(--text-sm); line-height: 19px; }
+.rule-card h3 { font-size: var(--text-xs); line-height: 16px; font-weight: var(--weight-medium); color: var(--ink-2); }
+.rule-card p { margin: -6px 0 2px; color: var(--ink-strong); user-select: text; }
+
 .panel-actions { display: flex; align-items: center; gap: var(--s-3); }
 .title-button {
   display: flex;
@@ -344,7 +358,8 @@ input::placeholder, textarea::placeholder { color: var(--ink-4); opacity: 1; }
   color: var(--ink);
   font-size: var(--text-2xs);
   line-height: 16.5px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: 280px;
   pointer-events: none;
   animation: tip-in 0.1s var(--ease);
 }

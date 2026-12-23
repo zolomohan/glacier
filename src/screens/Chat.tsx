@@ -16,19 +16,19 @@ const EXAMPLES: { icon: string; title: string; body: string; prompt: string }[] 
   {
     icon: 'clock-3',
     title: 'Catch me up',
-    body: 'See what came in and what needs a reply',
+    body: 'What’s new and what needs a reply',
     prompt: 'Catch me up on everything since yesterday, and tell me what needs a reply.',
   },
   {
     icon: 'folder-plus',
     title: 'Create a smart folder',
-    body: 'File every flight, past and future, in one place',
+    body: 'All your flights in one place',
     prompt: 'Make a folder for all my flights',
   },
   {
     icon: 'newspaper',
     title: 'Clear out newsletters',
-    body: 'Find the ones you never open and send them to Junk',
+    body: 'Junk the ones you never open',
     prompt: 'Find newsletters I never open and send them to Junk',
   },
 ];
@@ -73,7 +73,7 @@ export function Chat({
                 onClick={() => void (chat.saved ? unsaveChat() : saveChat())}
                 aria-label="Save chat"
                 aria-pressed={chat.saved}
-                data-tip={chat.saved ? 'Saved. Click to stop keeping it' : 'Save chat'}
+                data-tip={chat.saved ? 'Unsave chat' : 'Save chat'}
               >
                 <Icon name="bookmark" size={14} strokeWidth={2.2} />
               </button>
