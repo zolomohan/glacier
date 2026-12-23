@@ -46,6 +46,7 @@ try {
   for (const f of await readdir(path.join(app, 'public/fonts'))) {
     if (/^(inter|michroma)/i.test(f)) await cp(path.join(app, 'public/fonts', f), path.join(dist, 'fonts', f));
   }
+  await cp(path.join(site, 'fonts'), path.join(dist, 'fonts'), { recursive: true });
   const tokens = (await readFile(path.join(app, 'src/styles/tokens.css'), 'utf8')).replaceAll("url('/fonts/", "url('fonts/");
   await writeFile(path.join(dist, 'style.css'), `${tokens}\n${await readFile(path.join(site, 'style.css'), 'utf8')}`);
 
@@ -53,6 +54,13 @@ try {
   const mark = await readFile(path.join(app, 'src/components/Mark.tsx'), 'utf8');
   const bird = [...new Set(mark.match(/<path d="M[^"]+Z" \/>/g))].join('');
   if (!bird) throw new Error('The bird wasn’t found in src/components/Mark.tsx.');
+
+  /** The icon's bird, in its layers. */
+  const layer = async (name) => {
+    const svg = await readFile(path.join(app, `src-tauri/icons/pgeon.icon/Assets/${name}.svg`), 'utf8');
+    return svg.match(/<path[^>]+>/g).join('').replaceAll('<path', `<path class="${name}"`);
+  };
+  const icon = (await layer('wings')) + (await layer('body'));
 
   /** `<shot name="app" phone="agent" alt="…">` is a picture for each theme. */
   const picture = (tag) => {
@@ -66,7 +74,7 @@ try {
       })
       .join('');
   };
-  const html = (await readFile(path.join(site, 'index.html'), 'utf8')).replaceAll('<!-- bird -->', bird).replace(/<shot [^>]+>/g, picture);
+  const html = (await readFile(path.join(site, 'index.html'), 'utf8')).replaceAll('<!-- bird -->', bird).replace('<!-- icon -->', icon).replace(/<shot [^>]+>/g, picture);
   await writeFile(path.join(dist, 'index.html'), html);
   await writeFile(
     path.join(dist, 'icon.svg'),

@@ -3,6 +3,15 @@
    file when the site is built, so every colour here is the app's.
    ------------------------------------------------------------------ */
 
+/* The headings' own face, set a little wide. The app doesn't use it. */
+@font-face {
+  font-family: 'Mona Sans';
+  src: url('fonts/mona-sans-latin-wdth-normal.woff2') format('woff2');
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-display: swap;
+}
+
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 html { scroll-behavior: smooth; scroll-padding-top: 32px; -webkit-text-size-adjust: 100%; }
 body {
@@ -16,8 +25,9 @@ body {
 }
 h1, h2, h3, h4, p, ul, dl, dd, pre { margin: 0; }
 h1, h2, h3, h4, dt { color: var(--ink-strong); font-weight: 560; text-wrap: balance; }
-h1 { font-size: clamp(38px, 5vw, 66px); line-height: 1.03; letter-spacing: -0.035em; }
-h2 { font-size: clamp(30px, 3.5vw, 46px); line-height: 1.08; letter-spacing: -0.03em; }
+h1, h2 { font-family: 'Mona Sans', var(--font); font-stretch: 112%; font-weight: 620; }
+h1 { font-size: clamp(44px, 6.1vw, 90px); line-height: 0.98; letter-spacing: -0.038em; }
+h2 { font-size: clamp(30px, 3.5vw, 46px); line-height: 1.06; letter-spacing: -0.035em; }
 h3 { font-size: 19px; line-height: 1.3; }
 h4, dt { font-size: 17px; line-height: 1.4; }
 p { text-wrap: pretty; }
@@ -46,7 +56,7 @@ pre code { overflow-wrap: normal; }
 .skip:focus { top: 12px; }
 
 /* ----------------------------------------------------------- header */
-.top { position: relative; z-index: 1; display: flex; align-items: center; gap: 28px; height: 76px; }
+.top { position: relative; z-index: 2; display: flex; align-items: center; gap: 28px; height: 76px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink-strong); text-decoration: none; }
 .brand svg { width: 20px; height: 30px; fill: currentColor; }
 .brand span { font: 400 16px/1 'Michroma', var(--font); letter-spacing: 0; transform: translateY(-1px); }
@@ -60,9 +70,9 @@ pre code { overflow-wrap: normal; }
 .theme svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ------------------------------------------------------------- hero */
-.hero-top { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); align-items: center; gap: 48px; padding-block: 52px 76px; }
+.hero-top { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center; gap: 32px; padding-block: 36px 84px; }
 .hero-text { position: relative; z-index: 1; }
-.hero-text p { max-width: 33em; margin-top: 24px; font-size: 19px; }
+.hero-text p { max-width: 29em; margin-top: 30px; font-size: 20px; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
 .button {
   display: inline-flex;
@@ -82,19 +92,17 @@ pre code { overflow-wrap: normal; }
 .button.is-main { border-color: transparent; background: var(--accent); color: var(--on-accent); }
 .button.is-main:hover { background: color-mix(in lch, var(--accent) 88%, white); }
 
-.art { overflow: visible; width: 100%; fill: none; stroke: var(--ink-2); color: var(--ink-strong); }
+.art { overflow: visible; width: 100%; fill: none; stroke: var(--ink-3); }
 .art > * { vector-effect: non-scaling-stroke; stroke-width: 1; }
-.art use { fill: currentColor; stroke: none; }
 .art .rules { stroke: var(--line); }
-/* The rules run out before they reach the words. */
-.hero-top::after {
-  content: '';
-  position: absolute;
-  inset: -76px auto 0 0;
-  width: 50%;
-  background: linear-gradient(90deg, var(--bg) 78%, transparent);
-  pointer-events: none;
-}
+.art .glow { fill: url(#glow); stroke: none; }
+/* The icon's own two gradients, one for each theme. */
+.art .bird { stroke: none; fill: url(#body); filter: drop-shadow(0 26px 30px lch(20 30 288 / 0.28)); }
+.art .wings { opacity: 0.74; }
+.art .from { stop-color: rgb(58 59 66); }
+.art .to { stop-color: rgb(8 8 10); }
+:root[data-theme='dark'] .art .from { stop-color: #fff; }
+:root[data-theme='dark'] .art .to { stop-color: rgb(201 203 214); }
 .window {
   position: relative;
   z-index: 1;
@@ -106,9 +114,10 @@ pre code { overflow-wrap: normal; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .art circle, .art ellipse { stroke-dasharray: 1; animation: draw 1.4s var(--ease-out) backwards; }
-  .art ellipse:nth-of-type(1) { animation-delay: 0.15s; }
-  .art ellipse:nth-of-type(2) { animation-delay: 0.3s; }
+  .art [pathLength] { stroke-dasharray: 1; animation: draw 1.6s var(--ease-out) backwards; }
+  .art ellipse { animation-delay: 0.15s; }
+  .art .bird { animation: rise 1s var(--ease-out) backwards; }
+  @keyframes rise { from { opacity: 0; transform: translate(-24px, 44px); } }
   @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 }
 
@@ -125,7 +134,8 @@ main > section > .wrap, .shot { position: relative; z-index: 1; }
 .centred { display: grid; justify-items: center; text-align: center; }
 .centred > p { max-width: 38em; margin-top: 18px; }
 section { padding-block: clamp(80px, 10vw, 144px); }
-.hero { padding-block: 0 clamp(80px, 9vw, 130px); }
+/* It starts under the header, so its drawing reaches the top of the page. */
+.hero { margin-top: -76px; padding-block: 76px clamp(80px, 9vw, 130px); }
 
 /* ------------------------------------------------------ local first
    The one section in full colour. It looks the same in both themes. */
@@ -215,10 +225,9 @@ footer p { margin-right: auto; }
   .wrap { width: calc(100% - 40px); }
   .top nav { display: none; }
   .theme { margin-left: auto; }
-  .hero-top { grid-template-columns: minmax(0, 1fr); padding-block: 8px 44px; }
-  .hero-top::after { display: none; }
-  .art { order: -1; }
-  .hero-text { background: linear-gradient(transparent, var(--bg) 24px); margin-top: -24px; padding-top: 24px; }
+  .hero-top { grid-template-columns: minmax(0, 1fr); padding-block: 4px 44px; }
+  .art { order: -1; width: 86%; margin-inline: auto; }
+  .art path.rules { display: none; }
   .hero-text p { font-size: 17px; }
   .mac i { margin-inline: -8px; }
   .stage { min-height: 0; margin-top: 40px; }
