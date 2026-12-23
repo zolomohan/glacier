@@ -6,6 +6,7 @@ import './styles/shell.css';
 import './styles/agent.css';
 import './styles/mail.css';
 import './styles/settings.css';
+import './styles/accounts.css';
 
 async function start() {
   // `yarn dev` opened in a browser has no Mac behind it. Sample mail stands

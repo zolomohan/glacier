@@ -1,8 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react';
+import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import { CardArt } from './Mark';
 import { MenuList, Popover, type MenuEntry } from './Popover';
-import { CODES_FOLDER, JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type Provider, type SmartRule } from '../lib/api';
+import { CODES_FOLDER, JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
 export type Route = 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
@@ -42,7 +43,7 @@ export function Sidebar({
   /** Every connected account, the one on screen included. */
   accounts: AccountInfo[];
   onSwitch: (account: AccountInfo) => void;
-  onAdd: (provider: Provider) => void;
+  onAdd: () => void;
   counts: Counts | null;
   folders: Folder[];
   rules: SmartRule[];
@@ -337,7 +338,7 @@ function AccountMenu({
   account: AccountInfo;
   accounts: AccountInfo[];
   onSwitch: (account: AccountInfo) => void;
-  onAdd: (provider: Provider) => void;
+  onAdd: () => void;
   syncing: boolean;
   onSync: () => void;
   theme: 'light' | 'dark';
@@ -351,7 +352,7 @@ function AccountMenu({
   const switcher: MenuEntry[] = accounts.map((a) => ({
     id: a.email,
     label: a.email,
-    icon: a.provider === 'icloud' ? 'cloud' : 'mail',
+    art: <Avatar account={a} size={20} />,
     detail: a.needs_sign_in ? 'Sign in' : a.unread > 0 ? (a.unread > 999 ? '999+' : String(a.unread)) : undefined,
     checked: a.email === account.email,
     run: () => onSwitch(a),
@@ -367,7 +368,7 @@ function AccountMenu({
         aria-label={`${name}, account menu${others ? ', unread mail in another account' : ''}`}
       >
         <span className="account-mark" aria-hidden>
-          {name.trim().slice(0, 2).toUpperCase()}
+          <Avatar account={account} size={20} />
           {others && <i className="account-dot" />}
         </span>
         <span className="account-name">{name}</span>
@@ -378,8 +379,7 @@ function AccountMenu({
           onDone={() => setOpen(false)}
           entries={[
             ...switcher,
-            { id: 'add-gmail', label: 'Add Gmail account…', icon: 'plus', separated: true, run: () => onAdd('gmail') },
-            { id: 'add-icloud', label: 'Add iCloud account…', icon: 'plus', run: () => onAdd('icloud') },
+            { id: 'add', label: 'Add account…', art: <span className="menu-art"><Icon name="plus" size={16} /></span>, run: onAdd },
             {
               id: 'settings',
               separated: true,

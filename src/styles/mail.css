@@ -143,12 +143,6 @@
 .spacer { flex: 1; }
 
 /* ------------------------------------------------------------ welcome */
-.welcome-screen { position: relative; display: grid; place-items: center; height: 100%; background: linear-gradient(var(--panel), var(--panel-end)); }
-.welcome-card { display: flex; flex-direction: column; align-items: center; gap: var(--s-7); max-width: 400px; padding: 24px; text-align: center; }
-.welcome-card h1 { font-size: var(--text-xl); font-weight: var(--weight-medium); letter-spacing: -0.16px; color: var(--ink-strong); }
-.welcome-card p { font-size: var(--text-md); line-height: 24px; color: var(--ink-2); }
-.welcome-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-4); }
-.welcome-card small { font-size: var(--text-xs); color: var(--ink-2); }
 
 /* Measured by the room mail has, which the agent's sidebar can take from. */
 @container mail (max-width: 900px) { .mailbox { grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); } }

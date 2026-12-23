@@ -41,6 +41,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::connect_account,
             commands::connect_icloud,
+            commands::cancel_connect,
+            commands::set_account_picture,
             commands::disconnect_account,
             commands::list_accounts,
             commands::switch_account,

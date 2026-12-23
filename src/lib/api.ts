@@ -186,7 +186,11 @@ export interface SavedChat {
 
 export const api = {
   connectAccount: () => invoke<AccountInfo>('connect_account'),
+  /** Stops waiting for a Google sign-in the user has given up on. */
+  cancelConnect: () => invoke<void>('cancel_connect'),
   connectIcloud: (email: string, password: string) => invoke<AccountInfo>('connect_icloud', { email, password }),
+  /** Keeps a picture, as a small data URL, for an account that has none. */
+  setAccountPicture: (email: string, picture: string) => invoke<void>('set_account_picture', { email, picture }),
   listAccounts: () => invoke<AccountInfo[]>('list_accounts'),
   switchAccount: (email: string) => invoke<AccountInfo>('switch_account', { email }),
   disconnectAccount: (email?: string) => invoke<void>('disconnect_account', { email: email ?? null }),

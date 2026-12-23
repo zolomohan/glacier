@@ -136,6 +136,8 @@ export interface MenuEntry {
   id: string;
   label: string;
   icon?: string;
+  /** Drawn in place of an icon: an account's picture. */
+  art?: ReactNode;
   /** Said quietly at the right: a time, a sender. */
   detail?: string;
   keys?: string[];
@@ -221,7 +223,7 @@ export function MenuList({
             onMouseMove={() => setActive(i)}
             onClick={() => choose(e)}
           >
-            {e.icon && <Icon name={e.icon} size={16} />}
+            {e.art ?? (e.icon && <Icon name={e.icon} size={16} />)}
             <span className="menu-label">{e.label}</span>
             {e.detail && <span className="menu-detail">{e.detail}</span>}
             {e.keys && (

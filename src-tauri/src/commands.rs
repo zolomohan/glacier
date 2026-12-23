@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::auth::AuthClient;
 use crate::db::{Db, Folder, MessageSummary, RuleEntry, SenderSummary, View};
@@ -71,6 +71,8 @@ pub struct AppState {
     /// Every account opened since launch. Each is opened once and kept, which
     /// is also what keeps the Keychain from being asked for it again.
     open: tokio::sync::Mutex<Sessions>,
+    /// Told when the user gives up on a sign-in waiting in their browser.
+    connect_cancelled: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -86,6 +88,7 @@ impl AppState {
             db: Arc::new(Mutex::new(db)),
             auth: Arc::new(auth),
             open: Default::default(),
+            connect_cancelled: Default::default(),
         }
     }
 
@@ -257,18 +260,25 @@ pub async fn connect_account(
 ) -> CmdResult<AccountInfo> {
     let auth = state.auth.clone();
 
-    let connected = match auth
-        .connect(|url| {
-            // Tauri's opener hands the URL to the system browser. Google
-            // refuses OAuth inside embedded webviews, and this keeps the user's
-            // password out of our process entirely.
-            open_url(&app, &url)
-        })
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => return fail(e),
+    // Only one sign-in waits at a time: a new one takes over from the last.
+    state.connect_cancelled.notify_waiters();
+    let signing_in = auth.connect(|url| {
+        // Tauri's opener hands the URL to the system browser. Google
+        // refuses OAuth inside embedded webviews, and this keeps the user's
+        // password out of our process entirely.
+        open_url(&app, &url)
+    });
+    let connected = tokio::select! {
+        done = signing_in => match done {
+            Ok(c) => c,
+            Err(e) => return fail(e),
+        },
+        _ = state.connect_cancelled.notified() => return Err("Sign-in was cancelled".into()),
     };
+    // The user is still in their browser; what happens next is here.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_focus();
+    }
 
     let Some(address) = Address::parse(&connected.email) else {
         return Err("Google returned an address we couldn't parse".into());
@@ -328,6 +338,37 @@ pub async fn connect_icloud(
     }
     let client = IcloudClient::new(&email, &password, state.db.clone(), account_id);
     finish_connect(&state, Session::new(email, account_id, MailClient::Icloud(client))).await
+}
+
+/// Stops waiting for a Google sign-in the user has given up on.
+#[tauri::command]
+pub fn cancel_connect(state: tauri::State<'_, AppState>) {
+    state.connect_cancelled.notify_waiters();
+}
+
+/// The largest picture kept for an account, as the text it's stored as. The
+/// UI shrinks what the user chose to far less than this.
+const MAX_PICTURE: usize = 256 * 1024;
+
+/// Whether this is a picture small enough to keep, written out as a data URL.
+fn is_small_picture(picture: &str) -> bool {
+    ["data:image/jpeg;base64,", "data:image/png;base64,"].iter().any(|p| picture.starts_with(p))
+        && picture.len() <= MAX_PICTURE
+}
+
+/// Keeps a picture the user chose for an account. iCloud gives other apps no
+/// picture of its own.
+#[tauri::command]
+pub fn set_account_picture(state: tauri::State<'_, AppState>, email: String, picture: String) -> CmdResult<()> {
+    if !is_small_picture(&picture) {
+        return Err("That picture can't be used. Try a JPEG or PNG.".into());
+    }
+    let db = state.db.lock().unwrap();
+    let saved = db.account_id_for(&email).and_then(|id| {
+        let id = id.ok_or_else(|| anyhow!("{email} isn't connected."))?;
+        db.set_account_profile(id, None, Some(&picture))
+    });
+    saved.or_else(fail)
 }
 
 async fn finish_connect(state: &AppState, session: Arc<Session>) -> CmdResult<AccountInfo> {
@@ -1982,5 +2023,13 @@ mod tests {
         let id = account_row(&db, &me, Provider::Icloud).unwrap();
         assert_eq!(account_row(&db, &me, Provider::Icloud).unwrap(), id);
         assert!(account_row(&db, &me, Provider::Gmail).is_err());
+    }
+
+    #[test]
+    fn only_a_small_picture_is_kept() {
+        assert!(is_small_picture("data:image/jpeg;base64,/9j/4AAQ"));
+        assert!(!is_small_picture("https://example.com/me.jpg"));
+        assert!(!is_small_picture("data:image/svg+xml;base64,PHN2Zz4="));
+        assert!(!is_small_picture(&format!("data:image/png;base64,{}", "A".repeat(MAX_PICTURE))));
     }
 }
