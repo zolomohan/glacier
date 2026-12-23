@@ -102,6 +102,13 @@ pub struct Example {
 }
 
 /// A smart folder the user asked for, which triage keeps filled.
+/// Something the user said does, or doesn't, belong in Important.
+#[derive(Debug, Clone)]
+pub struct Preference {
+    pub description: String,
+    pub important: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct RuleHint {
     pub id: i64,
@@ -123,6 +130,9 @@ pub struct Verdict {
     /// For junk: which of `SECTIONS` it goes in.
     #[serde(default)]
     pub section: Option<String>,
+    /// Kept, but the user said mail like this stays out of Important.
+    #[serde(default)]
+    pub out_of_important: bool,
 }
 
 impl Verdict {
@@ -160,8 +170,20 @@ Return one result for every message, using its id exactly as given.";
 
 /// The system prompt: the fixed instructions, then the user's own examples.
 /// Kept stable between calls so it caches.
-pub fn system_prompt(examples: &[Example], rules: &[RuleHint]) -> String {
+pub fn system_prompt(examples: &[Example], rules: &[RuleHint], prefs: &[Preference]) -> String {
     let mut out = INSTRUCTIONS.to_string();
+    if prefs.is_empty() {
+        out.push_str("\n\nSet out_of_important to false for every message.");
+    } else {
+        out.push_str("\n\nThe person has said what does and doesn't belong in Important. These come first:\n");
+        for p in prefs {
+            let verb = if p.important { "Belongs in Important" } else { "Keep out of Important" };
+            out.push_str(&format!("- {verb}: {}\n", p.description));
+        }
+        out.push_str(
+            "Mail that belongs in Important is category important, never junk. For mail they want kept out of Important that isn't junk, set category important and out_of_important true: it is kept, just not shown in Important. Otherwise out_of_important is false.\n",
+        );
+    }
     if rules.is_empty() {
         out.push_str("\n\nSet rule to null for every message.");
     } else {
@@ -227,7 +249,7 @@ pub fn output_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "category", "section", "kind", "reason", "confidence", "rule"],
+                    "required": ["id", "category", "section", "kind", "reason", "confidence", "rule", "out_of_important"],
                     "properties": {
                         "id": { "type": "string" },
                         "category": { "type": "string", "enum": ["important", "junk"] },
@@ -236,6 +258,7 @@ pub fn output_schema() -> Value {
                         "reason": { "type": "string" },
                         "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
                         "rule": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
+                        "out_of_important": { "type": "boolean" },
                     },
                 },
             },
@@ -248,6 +271,7 @@ pub fn request_body(
     inputs: &[TriageInput],
     examples: &[Example],
     rules: &[RuleHint],
+    prefs: &[Preference],
 ) -> Value {
     let mut body = json!({
         "model": model,
@@ -259,7 +283,7 @@ pub fn request_body(
         },
         "system": [{
             "type": "text",
-            "text": system_prompt(examples, rules),
+            "text": system_prompt(examples, rules, prefs),
             "cache_control": { "type": "ephemeral" },
         }],
         "messages": [{ "role": "user", "content": user_content(inputs) }],
@@ -328,8 +352,9 @@ async fn triage_batch(
     inputs: &[TriageInput],
     examples: &[Example],
     rules: &[RuleHint],
+    prefs: &[Preference],
 ) -> Result<Vec<Verdict>, String> {
-    let body = request_body(model, inputs, examples, rules);
+    let body = request_body(model, inputs, examples, rules, prefs);
     let betas: &[&str] = if ai::supports_fallbacks(model) { &[ai::FALLBACK_BETA] } else { &[] };
     let send = |body: &Value, betas: &[&str]| {
         ai::request(client, reqwest::Method::POST, "/v1/messages", cred, betas)
@@ -371,6 +396,7 @@ pub async fn triage(
     inputs: Vec<TriageInput>,
     examples: &[Example],
     rules: &[RuleHint],
+    prefs: &[Preference],
 ) -> Result<Vec<(Verdict, Category)>, String> {
     if inputs.is_empty() {
         return Ok(Vec::new());
@@ -381,7 +407,7 @@ pub async fn triage(
         .map(|batch| {
             let client = &client;
             async move {
-                let r = triage_batch(client, cred, model, &batch, examples, rules).await;
+                let r = triage_batch(client, cred, model, &batch, examples, rules, prefs).await;
                 (batch, r)
             }
         })
@@ -435,6 +461,7 @@ mod tests {
             confidence,
             rule: None,
             section: None,
+            out_of_important: false,
         }
     }
 
@@ -526,12 +553,12 @@ mod tests {
 
     #[test]
     fn the_request_carries_the_schema_and_caches_the_instructions() {
-        let body = request_body("claude-opus-5-5", &[input("a")], &[], &[]);
+        let body = request_body("claude-opus-5-5", &[input("a")], &[], &[], &[]);
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(body["fallbacks"], "default");
         assert!(body.get("temperature").is_none());
-        let haiku = request_body("claude-haiku-5-5", &[input("a")], &[], &[]);
+        let haiku = request_body("claude-haiku-5-5", &[input("a")], &[], &[], &[]);
         assert!(haiku.get("fallbacks").is_none());
     }
 
@@ -541,12 +568,14 @@ mod tests {
             sender_email: "news@paper.example".into(),
             subject: Some("Morning briefing".into()),
             category: Category::Important,
-        }], &[]);
+        }], &[], &[]);
         assert!(p.contains("news@paper.example"));
         assert!(p.contains("Morning briefing"));
         assert!(p.contains("important"));
-        assert!(!system_prompt(&[], &[]).contains("corrected"));
-        let with_rule = system_prompt(&[], &[RuleHint { id: 7, name: "Flights".into(), description: "airline bookings".into() }]);
+        assert!(!system_prompt(&[], &[], &[]).contains("corrected"));
+        let with_rule = system_prompt(&[], &[RuleHint { id: 7, name: "Flights".into(), description: "airline bookings".into() }], &[]);
+        let with_pref = system_prompt(&[], &[], &[Preference { description: "bank offers".into(), important: false }]);
+        assert!(with_pref.contains("Keep out of Important: bank offers"));
         assert!(with_rule.contains("7: Flights"));
     }
 

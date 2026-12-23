@@ -122,7 +122,13 @@ impl Scope {
 fn is_account_wide(name: &str) -> bool {
     matches!(
         name,
-        "always_treat_sender" | "block_sender" | "create_smart_folder" | "rename_folder" | "merge_folders"
+        "always_treat_sender"
+            | "block_sender"
+            | "create_smart_folder"
+            | "rename_folder"
+            | "merge_folders"
+            | "set_important_rule"
+            | "remove_important_rule"
     )
 }
 
@@ -180,7 +186,7 @@ Use it for any question about what's in the mailbox. Combine filters freely.",
         }),
         json!({
             "name": "list_folders",
-            "description": "The user's folders and Junk sections, with how many emails each holds, and the standing rule (if any) that files new mail into each.",
+            "description": "The user's folders and Junk sections, with how many emails each holds and the standing rule (if any) that files new mail into each; and their standing rules about what does and doesn't belong in Important.",
             "input_schema": { "type": "object", "properties": {} }
         }),
     ]
@@ -250,6 +256,35 @@ To file the mail already in the mailbox, also call file_emails in the same turn 
                 "properties": {
                     "ids": ids_schema("The emails' ids."),
                     "folder": { "type": "string", "description": "The folder's full name, e.g. \"Flights\" or \"Junk/Marketing\"." }
+                },
+                "required": ["ids", "folder"]
+            }
+        }),
+        json!({
+            "name": "set_important_rule",
+            "description": "Save a standing rule about what belongs in Important, in the user's words, e.g. \"bank offers and loan pitches\" (important false) or \"anything from my landlord\" (important true). New mail is sorted by it from then on. It doesn't move mail already there: do that with archive_emails or move_emails after.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "description": { "type": "string", "description": "Which mail, precisely enough to sort by." },
+                    "important": { "type": "boolean", "description": "true: always show it in Important. false: keep it out of Important (it stays in its folders, not in Junk)." }
+                },
+                "required": ["description", "important"]
+            }
+        }),
+        json!({
+            "name": "remove_important_rule",
+            "description": "Delete one of the standing Important rules, by its id from list_folders.",
+            "input_schema": { "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] }
+        }),
+        json!({
+            "name": "remove_from_folder",
+            "description": "Take emails out of a folder: removes that folder's label and nothing else. An email the folder had taken out of the inbox goes to Archive. No email is deleted.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "ids": ids_schema("The emails' ids."),
+                    "folder": { "type": "string", "description": "The folder's full name, e.g. \"Bank/Federal Bank\"." }
                 },
                 "required": ["ids", "folder"]
             }
@@ -331,6 +366,9 @@ pub fn is_write(name: &str) -> bool {
             | "send_reply"
             | "create_smart_folder"
             | "file_emails"
+            | "remove_from_folder"
+            | "set_important_rule"
+            | "remove_important_rule"
             | "rename_folder"
             | "merge_folders"
     )
@@ -569,7 +607,13 @@ fn folders(db: &Db, account_id: i64) -> Result<Value> {
             })
         })
         .collect();
-    Ok(json!({ "folders": folders }))
+    let important_rules: Vec<Value> = db
+        .important_prefs(account_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(id, description, important)| json!({ "id": id, "description": description, "important": important }))
+        .collect();
+    Ok(json!({ "folders": folders, "important_rules": important_rules }))
 }
 
 pub fn html_to_text(html: &str) -> String {
@@ -793,6 +837,13 @@ fn describe(db: &Db, scope: &Scope, id: String, tool: String, input: &Value) -> 
             }
         }
         "file_emails" => format!("File {} into {}", plural(n, "email"), input["folder"].as_str().unwrap_or("?")),
+        "remove_from_folder" => format!("Take {} out of {}", plural(n, "email"), input["folder"].as_str().unwrap_or("?")),
+        "set_important_rule" => format!(
+            "{}: {}",
+            if input["important"] == true { "Always show in Important" } else { "Keep out of Important" },
+            input["description"].as_str().unwrap_or("?")
+        ),
+        "remove_important_rule" => "Delete this Important rule".to_string(),
         "rename_folder" => format!(
             "Rename {} to {}",
             input["folder"].as_str().unwrap_or("?"),
@@ -884,8 +935,17 @@ async fn carry_out(app: &AppHandle, name: &str, input: &Value) -> Result<Value> 
         }
         "move_emails" => {
             let category = input["category"].as_str().ok_or("move_emails needs a category")?.to_string();
-            for id in want_ids(input)? {
-                commands::set_category(state(), id, category.clone()).await?;
+            let ids = want_ids(input)?;
+            for id in &ids {
+                commands::set_category(state(), id.clone(), category.clone()).await?;
+            }
+            if category != "important" {
+                let state = state();
+                if let Ok((session, _)) = state.session_of(&ids[0]).await {
+                    crate::sync::unfile_junk(&session.mail, &state.db, session.account_id)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                }
             }
         }
         "always_treat_sender" => {
@@ -907,6 +967,23 @@ async fn carry_out(app: &AppHandle, name: &str, input: &Value) -> Result<Value> 
         }
         "create_smart_folder" => return create_smart_folder(app, input).await,
         "rename_folder" => return rename_folder(app, input).await,
+        "set_important_rule" => {
+            let description = input["description"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("The rule needs a description.")?;
+            let important = input["important"].as_bool().ok_or("Say whether it belongs in Important.")?;
+            let state = state();
+            let session = state.session().await.map_err(|e| format!("{e:#}"))?;
+            let id = state.db.lock().unwrap().add_important_pref(session.account_id, description, important).map_err(|e| e.to_string())?;
+            return Ok(json!({ "done": true, "id": id }));
+        }
+        "remove_important_rule" => {
+            let id = input["id"].as_i64().ok_or("Which rule? Give its id.")?;
+            let state = state();
+            let session = state.session().await.map_err(|e| format!("{e:#}"))?;
+            let gone = state.db.lock().unwrap().delete_important_pref(session.account_id, id).map_err(|e| e.to_string())?;
+            if !gone {
+                return Err(format!("There's no Important rule {id}."));
+            }
+        }
         "merge_folders" => return merge_folders(app, input).await,
         "file_emails" => {
             let name = input["folder"].as_str().ok_or("file_emails needs a folder")?;
@@ -939,6 +1016,33 @@ async fn carry_out(app: &AppHandle, name: &str, input: &Value) -> Result<Value> 
                     crate::sync::file_into(&session.mail, &state.db, session.account_id, chunk, *folder_id, label_id, false)
                         .await
                         .map_err(|e| format!("{e:#}"))?;
+                }
+                // Junk filed by hand leaves every folder outside Junk too.
+                crate::sync::unfile_junk(&session.mail, &state.db, session.account_id)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+            }
+        }
+        "remove_from_folder" => {
+            let name = folder_path(input["folder"].as_str().unwrap_or(""))?;
+            let state = state();
+            for email in want_ids(input)? {
+                let (session, id) = state.session_of(&email).await.map_err(|e| format!("{e:#}"))?;
+                let found = {
+                    let db = state.db.lock().unwrap();
+                    db.folder_by_name(session.account_id, &name).map_err(|e| e.to_string())?
+                };
+                let (folder_id, _, label_id) =
+                    found.ok_or_else(|| format!("There's no folder called {name} in {}.", session.email))?;
+                session
+                    .mail
+                    .modify_message(&id, &[], &[label_id.as_str()])
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+                let db = state.db.lock().unwrap();
+                db.apply_labels(session.account_id, &id, &[], &[label_id.as_str()]).map_err(|e| e.to_string())?;
+                if db.message_folder_id(session.account_id, &id).map_err(|e| e.to_string())? == Some(folder_id) {
+                    db.set_message_folder(session.account_id, &id, None).map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -1262,6 +1366,10 @@ How to work:
 
 Folders and Junk:
 - One-time codes and verification emails (OTPs, sign-in codes, \"verify your email\") go out of the inbox into Codes, and move to Junk/Codes by themselves 3 days after they arrive. Nothing is deleted. To find a recent code, look in folder Codes first.
+- Junk never shows in a folder outside Junk: when mail goes to Junk, the app takes off its other folders' labels by itself.
+- Money movements are also sorted into Transactions, with subfolders Transactions/UPI, Transactions/Debit Cards, Transactions/Credit Cards, Transactions/Bank Transfers and Transactions/Others. This is on top of the email's usual folder and smart folders.
+- \"These shouldn't be in Important\" or \"this kind should always be in Important\": in one turn, call set_important_rule with a precise description so new mail follows it, then find the matching mail already there and move it: archive_emails to take kept mail out of Important (it stays in its folders), move_emails with important to bring mail into Important. Say how many moved. If they point at emails, work out what kind of mail they are first.
+- remove_from_folder takes emails out of a folder (it only removes that label).
 - Kept mail is also filed into folders and subfolders by Claude as it syncs, e.g. Receipts/Uber, Receipts/Swiggy, Travel/IndiGo, Banking/HDFC. Filing only labels: the email stays in the inbox or archive where it was. A folder shows its subfolders' mail too. list_folders shows them all.
 - The user can reshape them: rename_folder renames a folder or moves it under another (name it \"Parent/Child\"); merge_folders folds several folders into one; create_smart_folder makes a new one, and a name with a slash makes a subfolder. After renaming or merging, mention what moved.
 - \"Make a folder for my flights\" (or movie tickets, receipts, anything): search widely first. Try several find_emails searches across box any, by likely senders, domains and subject words, and page with offset until you have them all. Read an email or two if unsure. Then, in one turn, call create_smart_folder with a precise description (it files future mail as it arrives) and file_emails with every match. Say how many you found and from whom.

@@ -2001,6 +2001,23 @@ pub async fn set_category(
         if let Err(e) = undone {
             return fail(e);
         }
+    } else if !is_promotion {
+        // Into Important: back in the inbox if it was archived or filed out
+        // of it. Its folder labels stay, so it's still in those folders.
+        let shown = { state.db.lock().unwrap().shows_in_inbox(session.account_id, &message_id) };
+        if !shown.map_err(|e| format!("{e:#}"))? {
+            if let Err(e) = session.mail.modify_message(&message_id, &[label::INBOX], &[]).await {
+                return fail(e);
+            }
+            let db = state.db.lock().unwrap();
+            let back = db
+                .apply_labels(session.account_id, &message_id, &[label::INBOX], &[])
+                .and_then(|_| db.set_message_folder(session.account_id, &message_id, None))
+                .and_then(|_| db.set_in_inbox(session.account_id, &message_id, true));
+            if let Err(e) = back {
+                return fail(e);
+            }
+        }
     }
 
     let db = state.db.lock().unwrap();

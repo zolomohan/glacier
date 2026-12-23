@@ -30,6 +30,9 @@ pub struct FilingInput {
     pub sender_email: String,
     pub subject: Option<String>,
     pub snippet: Option<String>,
+    /// Whether it still needs a folder. When false, only whether it is a
+    /// transaction is being asked.
+    pub needs_folder: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -37,6 +40,23 @@ pub struct Filing {
     pub id: String,
     /// "Parent/Child", or None when the email is better left unfiled.
     pub folder: Option<String>,
+    /// Which of `TRANSACTION_KINDS` it is, if it is a transaction.
+    #[serde(default)]
+    pub transaction: Option<String>,
+}
+
+/// The section transactions are sorted into, apart from every other folder.
+pub const TRANSACTIONS: &str = "Transactions";
+/// Its subfolders, in the order the sidebar shows them.
+pub const TRANSACTION_KINDS: &[&str] = &["UPI", "Debit Cards", "Credit Cards", "Bank Transfers", "Others"];
+
+impl Filing {
+    /// The Transactions subfolder this goes in, if any.
+    pub fn transaction_folder(&self) -> Option<String> {
+        let t = self.transaction.as_deref()?;
+        let kind = TRANSACTION_KINDS.iter().find(|k| k.eq_ignore_ascii_case(t.trim())).copied().unwrap_or("Others");
+        Some(format!("{TRANSACTIONS}/{kind}"))
+    }
 }
 
 const INSTRUCTIONS: &str = "\
@@ -49,7 +69,16 @@ For each message, give the folder path it belongs in, as \"Folder/Subfolder\":
 - Reuse the person's existing folders whenever one fits, spelled exactly as listed. Only make a new folder when nothing fits, and keep the set small and consistent: one Receipts folder, not Receipts and Payments and Invoices.
 - Use the company's everyday name in Title Case (Uber, not uber.com or UBER INDIA SYSTEMS PVT LTD). Never put a person's own name in a folder.
 - A personal conversation with a real person (a friend, family, a one-off email to them) gets null: it is not filed.
-- Never use a folder under Junk/; junk is sorted elsewhere.
+- Never use a folder under Junk/ or Transactions/; those are sorted separately.
+
+Separately, set transaction when the email is about one specific payment or movement of the person's money, and null otherwise:
+- UPI: a UPI payment sent or received (GPay, PhonePe, Paytm, BHIM, a bank's UPI alert).
+- Debit Cards: a debit card spend, withdrawal or refund.
+- Credit Cards: a credit card spend, refund or payment towards the card.
+- Bank Transfers: NEFT, IMPS, RTGS or account-to-account transfers, salary credits, account debits and credits.
+- Others: any other money movement: wallet payments, auto-debits, EMIs, net banking payments, payment receipts that don't say how they were paid.
+Offers, statements, bills that aren't paid yet and marketing about cards or loans are not transactions. A transaction still gets its usual folder too.
+Some messages say \"folder: already filed\": for those, only transaction matters; set folder to null.
 
 Answer for every message, with its id.";
 
@@ -79,6 +108,7 @@ pub fn user_content(inputs: &[FilingInput]) -> String {
                 },
                 "subject": m.subject.clone().unwrap_or_default(),
                 "snippet": m.snippet.clone().unwrap_or_default(),
+                "folder": if m.needs_folder { Value::Null } else { json!("already filed") },
             })
         })
         .collect();
@@ -100,10 +130,11 @@ pub fn output_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["id", "folder"],
+                    "required": ["id", "folder", "transaction"],
                     "properties": {
                         "id": { "type": "string" },
                         "folder": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                        "transaction": { "anyOf": [{ "type": "string", "enum": TRANSACTION_KINDS }, { "type": "null" }] },
                     },
                 },
             },
@@ -154,7 +185,7 @@ pub fn clean_path(raw: &str, existing: &[String]) -> Option<String> {
     let upper = path.to_ascii_uppercase();
     if is_junk(&path)
         || upper.starts_with("JUNK")
-        || ["INBOX", "SENT", "TRASH", "SPAM", "DRAFT", "DRAFTS", "STARRED", "IMPORTANT", "UNREAD", "GLACIER", "CODES"]
+        || ["INBOX", "SENT", "TRASH", "SPAM", "DRAFT", "DRAFTS", "STARRED", "IMPORTANT", "UNREAD", "GLACIER", "CODES", "TRANSACTIONS"]
             .contains(&parts[0].to_ascii_uppercase().as_str())
     {
         return None;
@@ -296,6 +327,15 @@ mod tests {
     }
 
     #[test]
+    fn transactions_go_to_their_own_subfolder() {
+        let f = |t: Option<&str>| Filing { id: "a".into(), folder: None, transaction: t.map(String::from) };
+        assert_eq!(f(Some("upi")).transaction_folder().as_deref(), Some("Transactions/UPI"));
+        assert_eq!(f(Some("Wire")).transaction_folder().as_deref(), Some("Transactions/Others"));
+        assert_eq!(f(None).transaction_folder(), None);
+        assert_eq!(clean_path("Transactions/UPI", &[]), None);
+    }
+
+    #[test]
     fn a_subfolder_brings_its_parent() {
         assert_eq!(with_parents("Receipts/Uber"), vec!["Receipts", "Receipts/Uber"]);
         assert_eq!(with_parents("Work"), vec!["Work"]);
@@ -319,6 +359,6 @@ mod tests {
             ]}"# }]
         });
         let got = parse_response(&resp, &asked).unwrap();
-        assert_eq!(got, vec![Filing { id: "a".into(), folder: Some("Receipts/Uber".into()) }]);
+        assert_eq!(got, vec![Filing { id: "a".into(), folder: Some("Receipts/Uber".into()), transaction: None }]);
     }
 }

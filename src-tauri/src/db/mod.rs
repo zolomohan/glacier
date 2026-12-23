@@ -699,6 +699,33 @@ impl Db {
         Ok(())
     }
 
+    /// Whether a message is in the inbox and not filed out of it.
+    pub fn shows_in_inbox(&self, account_id: i64, gmail_message_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT folder_id IS NULL AND label_ids LIKE '%\"INBOX\"%' FROM messages
+                 WHERE account_id = ?1 AND gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(true))
+    }
+
+    /// The folder a message was moved into, by id.
+    pub fn message_folder_id(&self, account_id: i64, gmail_message_id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT folder_id FROM messages WHERE account_id = ?1 AND gmail_message_id = ?2",
+                params![account_id, gmail_message_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// The folder a message is filed in, as (name, Gmail label id).
     pub fn message_folder(&self, account_id: i64, gmail_message_id: &str) -> Result<Option<(String, String)>> {
         Ok(self
@@ -1907,9 +1934,13 @@ impl Db {
     /// junk is never filed as if it were kept.
     pub fn unfiled(&self, account_id: i64, limit: i64) -> Result<Vec<crate::filing::FilingInput>> {
         let mut stmt = self.conn.prepare(
-            "SELECT m.gmail_message_id, s.display_name, s.email, m.subject, m.snippet
+            "SELECT m.gmail_message_id, s.display_name, s.email, m.subject, m.snippet,
+                    (m.filed_at IS NULL AND m.folder_id IS NULL)
              FROM messages m JOIN senders s ON s.id = m.sender_id
-             WHERE m.account_id = ?1 AND m.filed_at IS NULL AND m.folder_id IS NULL
+             WHERE m.account_id = ?1
+               AND ((m.filed_at IS NULL AND m.folder_id IS NULL) OR m.txn_at IS NULL)
+               AND (m.folder_id IS NULL OR m.folder_id NOT IN
+                    (SELECT f.id FROM folders f WHERE f.name LIKE 'Junk/%' OR f.name = 'Codes'))
                AND m.placement = 'inbox'
                AND COALESCE(m.ai_category, '') <> 'promotion'
                AND NOT (m.ai_category IS NULL AND m.label_ids LIKE '%\"INBOX\"%')
@@ -1925,6 +1956,7 @@ impl Db {
                 sender_email: r.get(2)?,
                 subject: r.get(3)?,
                 snippet: r.get(4)?,
+                needs_folder: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1973,6 +2005,76 @@ impl Db {
         )?;
         self.set_setting(&key, "1")?;
         Ok(n)
+    }
+
+    /// Saves a standing rule about Important: `important` says whether mail
+    /// like `description` belongs there. Returns its id.
+    pub fn add_important_pref(&self, account_id: i64, description: &str, important: bool) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO important_prefs (account_id, description, important, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![account_id, description.trim(), important, now_ms()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The standing rules about Important, oldest first, as (id, description, important).
+    pub fn important_prefs(&self, account_id: i64) -> Result<Vec<(i64, String, bool)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, description, important FROM important_prefs WHERE account_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_important_pref(&self, account_id: i64, id: i64) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM important_prefs WHERE account_id = ?1 AND id = ?2", params![account_id, id])? > 0)
+    }
+
+    /// Notes that Claude has checked whether this message is a transaction.
+    pub fn set_txn_checked(&self, account_id: i64, gmail_message_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET txn_at = ?3 WHERE account_id = ?1 AND gmail_message_id = ?2",
+            params![account_id, gmail_message_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Junk that still carries the label of a folder outside Junk, as
+    /// (message id, label ids to take off). Junk is mail in a Junk section,
+    /// or mail triage called junk.
+    pub fn junk_in_folders(&self, account_id: i64) -> Result<Vec<(String, Vec<String>)>> {
+        let folders: Vec<(i64, String, String)> = {
+            let mut stmt = self.conn.prepare("SELECT id, name, gmail_label_id FROM folders WHERE account_id = ?1")?;
+            let rows = stmt.query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let is_junk = |name: &str| name == "Junk" || name.starts_with(crate::gmail::JUNK_PREFIX);
+        let junk_ids: std::collections::HashSet<i64> = folders.iter().filter(|f| is_junk(&f.1)).map(|f| f.0).collect();
+        let junk_labels: std::collections::HashSet<&str> = folders.iter().filter(|f| is_junk(&f.1)).map(|f| f.2.as_str()).collect();
+        let kept_labels: std::collections::HashSet<&str> = folders.iter().filter(|f| !is_junk(&f.1)).map(|f| f.2.as_str()).collect();
+        let mut stmt = self.conn.prepare(
+            "SELECT gmail_message_id, label_ids, folder_id, COALESCE(ai_category, '') FROM messages
+             WHERE account_id = ?1 AND label_ids NOT LIKE '%\"TRASH\"%'",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, labels, folder, category) = row?;
+            let labels: Vec<String> = serde_json::from_str(&labels).unwrap_or_default();
+            let in_junk = folder.is_some_and(|f| junk_ids.contains(&f))
+                || labels.iter().any(|l| junk_labels.contains(l.as_str()))
+                || (category == "promotion" && !labels.iter().any(|l| l == "INBOX"));
+            if !in_junk {
+                continue;
+            }
+            let strip: Vec<String> = labels.into_iter().filter(|l| kept_labels.contains(l.as_str())).collect();
+            if !strip.is_empty() {
+                out.push((id, strip));
+            }
+        }
+        Ok(out)
     }
 
     /// Notes that Claude has filed this message, or decided it needs no folder.
@@ -2422,6 +2524,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("has_unsubscribe", "INTEGER NOT NULL DEFAULT 0"),
         // When Claude gave it a folder (or decided it needs none).
         ("filed_at", "INTEGER"),
+        // When Claude checked whether it is a transaction (UPI, card, transfer).
+        ("txn_at", "INTEGER"),
     ] {
         if !column_exists(conn, "messages", column)? {
             conn.execute(&format!("ALTER TABLE messages ADD COLUMN {column} {ddl}"), [])?;
@@ -2440,6 +2544,17 @@ fn migrate(conn: &Connection) -> Result<()> {
              from_category TEXT,
              to_category   TEXT NOT NULL,
              created_at INTEGER NOT NULL
+         )",
+        [],
+    )?;
+    // What the user said does or doesn't belong in Important, in their words.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS important_prefs (
+             id          INTEGER PRIMARY KEY,
+             account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             description TEXT    NOT NULL,
+             important   INTEGER NOT NULL,
+             created_at  INTEGER NOT NULL
          )",
         [],
     )?;
@@ -2689,6 +2804,27 @@ mod tests {
         assert_eq!(db.retriage_security_once(account, 0).unwrap(), 1);
         db.set_triage(account, "msg-alerts@bank.example-2000", "important", Some("security"), None, None).unwrap();
         assert_eq!(db.retriage_security_once(account, 0).unwrap(), 0, "only once");
+    }
+
+    #[test]
+    fn junk_leaves_other_folders_and_important_rules_are_kept() {
+        let (db, account) = db();
+        record(&db, account, "offers@federal.example", "t1", 1000, Placement::Inbox);
+        record(&db, account, "alerts@federal.example", "t2", 1001, Placement::Inbox);
+        db.upsert_folder(account, "Bank/Federal Bank", "Label_B").unwrap();
+        let junk = db.upsert_folder(account, "Junk/Marketing", "Label_J").unwrap();
+        for id in ["msg-offers@federal.example-1000", "msg-alerts@federal.example-1001"] {
+            db.apply_labels(account, id, &["Label_B"], &[]).unwrap();
+        }
+        db.set_message_folder(account, "msg-offers@federal.example-1000", Some(junk)).unwrap();
+        db.apply_labels(account, "msg-offers@federal.example-1000", &["Label_J"], &["INBOX"]).unwrap();
+        let found = db.junk_in_folders(account).unwrap();
+        assert_eq!(found, vec![("msg-offers@federal.example-1000".to_string(), vec!["Label_B".to_string()])]);
+
+        let id = db.add_important_pref(account, "bank offers", false).unwrap();
+        assert_eq!(db.important_prefs(account).unwrap(), vec![(id, "bank offers".to_string(), false)]);
+        assert!(db.delete_important_pref(account, id).unwrap());
+        assert!(db.important_prefs(account).unwrap().is_empty());
     }
 
     #[test]

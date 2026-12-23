@@ -782,6 +782,12 @@ impl SyncEngine {
                 report.triage_error = Some(format!("{e:#}"));
             }
         }
+        // Junk never shows in a folder outside Junk.
+        if !self.dry_run {
+            if let Err(e) = unfile_junk(&self.mail, &self.db, self.account_id).await {
+                tracing::warn!("taking junk out of folders: {e:#}");
+            }
+        }
         // Codes three days old go to Junk.
         if !self.dry_run {
             match self.expire_codes().await {
@@ -843,6 +849,8 @@ impl SyncEngine {
         if inputs.is_empty() {
             return Ok(0);
         }
+        let needs_folder: std::collections::HashSet<String> =
+            inputs.iter().filter(|i| i.needs_folder).map(|i| i.id.clone()).collect();
         let filings = crate::filing::file(&cred, &model, inputs, &existing)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -851,8 +859,15 @@ impl SyncEngine {
             return Ok(0);
         }
         let mut by_folder: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut by_txn: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let mut unfiled: Vec<String> = Vec::new();
         for f in &filings {
+            if let Some(t) = f.transaction_folder() {
+                by_txn.entry(t).or_default().push(f.id.clone());
+            }
+            if !needs_folder.contains(&f.id) {
+                continue;
+            }
             match f.folder.as_deref().and_then(|p| crate::filing::clean_path(p, &existing)) {
                 Some(path) => by_folder.entry(path).or_default().push(f.id.clone()),
                 None => unfiled.push(f.id.clone()),
@@ -868,9 +883,28 @@ impl SyncEngine {
             }
             filed += ids.len();
         }
-        let db = self.db.lock().unwrap();
-        for id in &unfiled {
-            db.set_filed(self.account_id, id)?;
+        {
+            let db = self.db.lock().unwrap();
+            for id in &unfiled {
+                db.set_filed(self.account_id, id)?;
+            }
+        }
+        // Then transactions: out of the inbox into their section, after the
+        // usual folder so they keep that label too. Every kind's folder
+        // exists from the first pass, so the section is whole.
+        if !filings.is_empty() {
+            for kind in crate::filing::TRANSACTION_KINDS {
+                let path = format!("{}/{kind}", crate::filing::TRANSACTIONS);
+                let (folder_id, label_id) = ensure_folder(&self.mail, &self.db, self.account_id, &path).await?;
+                if let Some(ids) = by_txn.get(&path) {
+                    file_into(&self.mail, &self.db, self.account_id, ids, folder_id, &label_id, false).await?;
+                    filed += ids.len();
+                }
+            }
+            let db = self.db.lock().unwrap();
+            for f in &filings {
+                db.set_txn_checked(self.account_id, &f.id)?;
+            }
         }
         Ok(filed)
     }
@@ -881,7 +915,7 @@ impl SyncEngine {
         let Some(cred) = self.claude.clone() else {
             return Ok(TriageReport::default());
         };
-        let (rows, examples, model, rules) = {
+        let (rows, examples, model, rules, prefs) = {
             let db = self.db.lock().unwrap();
             let rows = db.untriaged(self.account_id, since, limit)?;
             let examples: Vec<Example> = db
@@ -897,7 +931,12 @@ impl SyncEngine {
                 .collect();
             let model = db.ai_model()?.unwrap_or_else(|| ai::DEFAULT_MODEL.to_string());
             let rules = db.smart_rules(self.account_id)?;
-            (rows, examples, model, rules)
+            let prefs: Vec<triage::Preference> = db
+                .important_prefs(self.account_id)?
+                .into_iter()
+                .map(|(_, description, important)| triage::Preference { description, important })
+                .collect();
+            (rows, examples, model, rules, prefs)
         };
         let hints: Vec<RuleHint> = rules
             .iter()
@@ -939,7 +978,7 @@ impl SyncEngine {
             .filter(|i| i.in_conversation || i.user_sent_to)
             .map(|i| i.id.clone())
             .collect();
-        let verdicts = triage::triage(&cred, &model, inputs, &examples, &hints)
+        let verdicts = triage::triage(&cred, &model, inputs, &examples, &hints, &prefs)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
 
@@ -972,6 +1011,28 @@ impl SyncEngine {
             }
         }
 
+        // Kept mail the user wants out of Important: archived, keeping its
+        // folders, so it's still found in them.
+        let hidden: Vec<String> = verdicts
+            .iter()
+            .filter(|(v, c)| v.out_of_important && *c == Category::Important && v.kind != "code")
+            .filter(|(v, _)| !conversational.contains(&v.id))
+            .map(|(v, _)| v.id.clone())
+            .collect();
+        if !hidden.is_empty() && !self.dry_run {
+            for chunk in hidden.chunks(500) {
+                self.mail
+                    .batch_modify(chunk, &[], &[label::INBOX])
+                    .await
+                    .context("taking mail out of Important")?;
+                let db = self.db.lock().unwrap();
+                for id in chunk {
+                    db.set_in_inbox(self.account_id, id, false)?;
+                    db.apply_labels(self.account_id, id, &[], &[label::INBOX])?;
+                }
+            }
+        }
+
         // Codes and verification mail: out of the inbox into Codes, where
         // they wait three days before going to Junk. Nothing else claims them.
         let codes: Vec<String> = verdicts
@@ -998,6 +1059,8 @@ impl SyncEngine {
                 .filter(|(v, _)| v.rule == Some(rule.id))
                 .filter(|(v, _)| !codes.contains(&v.id))
                 .filter(|(v, _)| !(rule.is_junk && conversational.contains(&v.id)))
+                // Junk never goes in a folder outside Junk, smart or not.
+                .filter(|(_, c)| rule.is_junk || *c != Category::Promotion)
                 .collect();
             if matched.is_empty() {
                 continue;
@@ -1188,9 +1251,41 @@ mod tests {
 /// the folder's label, for mail that also belongs in front of the user.
 /// Finds or makes a folder by path, and every parent it needs, in Gmail and
 /// locally. Returns the folder's (id, label id).
+/// Takes the labels of folders outside Junk off mail that is junk, in the
+/// mailbox and here, so junk never shows in a smart folder or any other.
+/// Returns how many emails it cleaned.
+pub async fn unfile_junk(mail: &MailClient, db: &Arc<Mutex<Db>>, account_id: i64) -> Result<usize> {
+    let found = { db.lock().unwrap().junk_in_folders(account_id)? };
+    let mut by_label: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (id, labels) in &found {
+        for l in labels {
+            by_label.entry(l.clone()).or_default().push(id.clone());
+        }
+    }
+    for (label_id, ids) in &by_label {
+        for chunk in ids.chunks(500) {
+            mail.batch_modify(chunk, &[], &[label_id.as_str()])
+                .await
+                .context("taking junk out of folders")?;
+            let db = db.lock().unwrap();
+            for id in chunk {
+                db.apply_labels(account_id, id, &[], &[label_id.as_str()])?;
+            }
+        }
+    }
+    Ok(found.len())
+}
+
 pub async fn ensure_folder(mail: &MailClient, db: &Arc<Mutex<Db>>, account_id: i64, path: &str) -> Result<(i64, String)> {
     let mut last = None;
     for name in crate::filing::with_parents(path) {
+        let known = { db.lock().unwrap().folder_by_name(account_id, &name)? };
+        if let Some((id, existing, label_id)) = known {
+            if existing == name {
+                last = Some((id, label_id));
+                continue;
+            }
+        }
         let label_id = mail.ensure_label(&name).await?;
         let db = db.lock().unwrap();
         let id = db.upsert_folder(account_id, &name, &label_id)?;

@@ -5,7 +5,7 @@ import {
   LogOut, Mail, MailOpen, Maximize2, Megaphone, MessagesSquare, Minus, Moon, MoreHorizontal,
   MousePointer2, Newspaper, PanelLeft, Paperclip,
   Pencil, Plane, Plus, Receipt, RefreshCw, Search, Send, Settings, ShieldCheck, Sparkles, Square, SquarePen,
-  Star, Sun, Tag, Ticket, Trash2, UserRound, UsersRound, Wand2, X, Zap,
+  Star, Sun, Tag, Ticket, Trash2, UserRound, UsersRound, Wallet, Wand2, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -38,6 +38,7 @@ export const ICONS: Record<string, LucideIcon> = {
   'eye-off': EyeOff,
   'file-text': FileText,
   folder: Folder,
+  wallet: Wallet,
   'folder-open': FolderOpen,
   'folder-plus': FolderPlus,
   history: History,
