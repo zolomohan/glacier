@@ -29,7 +29,7 @@ const SHOTS = [
     size: [1440, 860],
     steps: async (page) => {
       await page.locator('.example', { hasText: 'Create a smart folder' }).click();
-      await page.locator('.apc-actions').waitFor();
+      await page.locator('.apc-actions').last().waitFor();
     },
     crop: '.agent',
   },

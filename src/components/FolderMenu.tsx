@@ -12,7 +12,7 @@ export interface FolderPress {
   folder: Folder;
 }
 
-type Step = 'menu' | 'rename' | 'add' | 'describe' | 'remove';
+type Step = 'menu' | 'rename' | 'add' | 'describe' | 'remove' | 'read';
 
 const leafOf = (name: string) => name.slice(name.lastIndexOf('/') + 1);
 
@@ -47,6 +47,11 @@ export function FolderMenu({
   const fixed = isBuiltIn(folder.name);
   const tree = folders.filter((f) => f.name === folder.name || f.name.startsWith(`${folder.name}/`));
 
+  // A folder's own count leaves its subfolders out, and marking it doesn't.
+  const unread = tree.reduce((n, f) => n + f.unread_count, 0);
+  const unreadBelow = unread > folder.unread_count;
+  const markRead = () => run(api.markFolderRead, folder.ids, `Marked ${leaf} read`);
+
   /** Runs one change in every account the folder is in, then shows what's
    *  true now, even if some of them refused. */
   const run = async (what: (id: number) => Promise<unknown>, ids: number[], done: string) => {
@@ -58,6 +63,22 @@ export function FolderMenu({
     else toastError(ids.length > 1 ? `Failed in ${failed.length} of ${ids.length} accounts: ${failed[0]}` : failed[0]);
     return failed.length === 0;
   };
+
+  if (step === 'read') {
+    return (
+      <Confirm
+        open
+        title={`Mark everything in ${folderLabel(folder.name)} as read?`}
+        confirmLabel="Mark as read"
+        icon="mail-open"
+        tone="primary"
+        onCancel={onClose}
+        onConfirm={() => void markRead()}
+      >
+        This includes the unread emails in its subfolders.
+      </Confirm>
+    );
+  }
 
   if (step === 'remove') {
     return (
@@ -117,11 +138,11 @@ export function FolderMenu({
   const entries: (MenuEntry | false)[] = [
     { id: 'open', label: 'Open', icon: 'folder-open', run: onOpen },
     { id: 'ask', label: 'Ask Claude', icon: 'sparkles', run: onAsk },
-    folder.unread_count > 0 && {
+    unread > 0 && {
       id: 'read',
-      label: 'Mark all as read',
+      label: unreadBelow ? 'Mark all as read…' : 'Mark all as read',
       icon: 'mail-open',
-      run: () => void run(api.markFolderRead, folder.ids, `Marked ${leaf} read`),
+      run: () => (unreadBelow ? setStep('read') : void markRead()),
     },
     !fixed && { id: 'rename', label: 'Rename…', icon: 'pencil', separated: true, run: () => setStep('rename') },
     !fixed && { id: 'add', label: 'New subfolder…', icon: 'folder-plus', run: () => setStep('add') },
@@ -149,7 +170,7 @@ export function FolderMenu({
         // Choosing a row that asks for more leaves this open on its next step.
         onDone={() => {}}
         onChoose={(e) => {
-          if (!['rename', 'add', 'describe', 'remove'].includes(e.id)) onClose();
+          if (!['rename', 'add', 'describe', 'remove'].includes(e.id) && !(e.id === 'read' && unreadBelow)) onClose();
           e.run();
         }}
       />
