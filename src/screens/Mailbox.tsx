@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
-import { createPortal } from 'react-dom';
 import { Icon } from '../components/Icon';
 import { Button } from '../components/ui';
 import { FolderPath, RuleButton } from '../components/FolderPath';
 import { Avatar } from '../components/ChatParts';
-import { MenuList, Popover, type MenuEntry } from '../components/Popover';
+import { MenuAt, MenuList, pointOf, Popover, type MenuEntry } from '../components/Popover';
 import { PanelHeader } from '../components/Shell';
 import { folderRoute, type Route } from '../components/Sidebar';
 import { Reader, type ReaderEmail } from '../components/Reader';
@@ -245,10 +244,7 @@ export function Mailbox({
     e.preventDefault();
     const inside = picked.has(m.gmail_message_id);
     if (!inside) setPicked(NONE);
-    // From the keyboard there's no pointer to open at.
-    const row = e.currentTarget.getBoundingClientRect();
-    const at = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: row.left + 48, y: row.bottom };
-    setMenu({ ...at, on: inside ? chosen : [m] });
+    setMenu({ ...pointOf(e), on: inside ? chosen : [m] });
   };
 
   // ⌘A picks the whole list and Escape lets go of it.
@@ -355,7 +351,8 @@ export function Mailbox({
       },
       view !== 'sent' && {
         id: 'priority', label: one ? 'Set priority for emails like this…' : 'Set priority for emails like these…', icon: 'flag',
-        separated: true, run: () => setMenu((m) => m && { ...m, levels: true }),
+        separated: true, // Choosing a row closes the menu, so this opens it again.
+        run: () => menu && setMenu({ ...menu, levels: true }),
       },
       view !== 'sent' && {
         id: 'discard', label: one ? 'Discard emails like this' : 'Discard emails like these', icon: 'wand-2', run: () => onDiscard(on.map(toReader)),
@@ -526,9 +523,12 @@ export function Mailbox({
           key={`${menu.x},${menu.y},${!!menu.levels}`}
           x={menu.x}
           y={menu.y}
-          entries={menu.levels ? levelsFor(menu.on) : menuFor(menu.on)}
+          width={236}
+          label="Email actions"
           onClose={() => setMenu(null)}
-        />
+        >
+          <MenuList entries={menu.levels ? levelsFor(menu.on) : menuFor(menu.on)} onDone={() => setMenu(null)} />
+        </MenuAt>
       )}
     </div>
   );
@@ -545,19 +545,6 @@ const CHANGED: Record<BulkChange, string> = {
   star: 'Starred',
   unstar: 'Unstarred',
 };
-
-/** A menu opened by a right click, where the pointer was. */
-function MenuAt({ x, y, entries, onClose }: { x: number; y: number; entries: MenuEntry[]; onClose: () => void }) {
-  const point = useRef<HTMLSpanElement>(null);
-  return (
-    <>
-      {createPortal(<span ref={point} style={{ position: 'fixed', left: x, top: y }} />, document.body)}
-      <Popover open onClose={onClose} anchor={point} width={236} label="Email actions">
-        <MenuList entries={entries} onDone={onClose} />
-      </Popover>
-    </>
-  );
-}
 
 function MailRow({
   m,

@@ -1,9 +1,10 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { Avatar } from './Avatar';
+import { FolderMenu, type FolderPress } from './FolderMenu';
 import { Icon } from './Icon';
 import { CardArt } from './Mark';
-import { MenuList, Popover, type MenuEntry } from './Popover';
-import { CODES_FOLDER, JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
+import { MenuList, pointOf, Popover, type MenuEntry } from './Popover';
+import { CODES_FOLDER, JUNK_PREFIX, TRANSACTIONS, type AccountInfo, type Counts, type Folder, type SmartRule } from '../lib/api';
 import { dragToAgent } from '../lib/dragEmail';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
@@ -38,6 +39,8 @@ export function Sidebar({
   onToggleTheme,
   onOpenSettings,
   onMakeFolder,
+  onAskFolder,
+  onFoldersChanged,
 }: {
   route: Route;
   onNavigate: (route: Route) => void;
@@ -61,7 +64,13 @@ export function Sidebar({
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onMakeFolder: () => void;
+  onAskFolder: (folder: Folder) => void;
+  /** A folder's menu changed it, or the mail in it. */
+  onFoldersChanged: () => void;
 }) {
+  const [menu, setMenu] = useState<FolderPress | null>(null);
+  const openMenu = (e: MouseEvent<HTMLElement>, folder: Folder) => setMenu({ ...pointOf(e), folder });
+  const pointedAt = menu?.folder.id;
   const smart = new Set(rules.map((r) => r.folderId));
   const codes = folders.find((f) => f.name === CODES_FOLDER);
   // Transactions has a section of its own, apart from smart folders and
@@ -82,7 +91,7 @@ export function Sidebar({
   const smartOwn = own.filter(underSmart);
   const plain = own.filter((f) => !underSmart(f));
   const item = (id: Route, label: string, icon: string, count?: number, tip?: string, folder?: Folder) => (
-    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} drag={folder && [folder.name]} active={route === id} onClick={() => onNavigate(id)} />
+    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} drag={folder && [folder.name]} active={route === id} onClick={() => onNavigate(id)} onMenu={folder && ((e) => openMenu(e, folder))} pointedAt={!!folder && folder.id === pointedAt} />
   );
 
   return (
@@ -121,7 +130,7 @@ export function Sidebar({
           {item('mail', 'Inbox', 'inbox', counts?.mail_unread)}
           {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'Moves to Junk after 3 days', codes)}
           {txRoot && (
-            <FolderTree folders={txFolders} route={route} onNavigate={onNavigate} storageKey="closedTransactions" />
+            <FolderTree folders={txFolders} route={route} onNavigate={onNavigate} storageKey="closedTransactions" all={folders} onMenu={openMenu} pointedAt={pointedAt} />
           )}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
@@ -134,13 +143,16 @@ export function Sidebar({
             onNavigate={onNavigate}
             storageKey="closedSmartFolders"
             groupOrphans
+            all={folders}
+            onMenu={openMenu}
+            pointedAt={pointedAt}
           />
           <NavItem label="New smart folder" icon="plus" onClick={onMakeFolder} inTree />
         </NavGroup>
 
         {plain.length > 0 && (
           <NavGroup label="Folders" storageKey="folders">
-            <FolderTree folders={plain} route={route} onNavigate={onNavigate} storageKey="closedFolders" />
+            <FolderTree folders={plain} route={route} onNavigate={onNavigate} storageKey="closedFolders" all={folders} onMenu={openMenu} pointedAt={pointedAt} />
           </NavGroup>
         )}
 
@@ -153,11 +165,23 @@ export function Sidebar({
 
       {status && <div className="side-status">{status}</div>}
       <SideCard onOpen={onMakeFolder} />
+      {menu && (
+        <FolderMenu
+          key={`${menu.folder.id} ${menu.x},${menu.y}`}
+          press={menu}
+          folders={folders}
+          rules={rules}
+          onClose={() => setMenu(null)}
+          onOpen={() => onNavigate(folderRoute(menu.folder.id))}
+          onAsk={() => onAskFolder(menu.folder)}
+          onChanged={onFoldersChanged}
+          onRemoved={(gone) => gone.some((f) => folderRoute(f.id) === route) && onNavigate('mail')}
+        />
+      )}
     </aside>
   );
 }
 
-const TRANSACTIONS = 'Transactions';
 const TX_ORDER = ['UPI', 'Debit Cards', 'Credit Cards', 'Bank Transfers', 'Others'];
 const depthOf = (name: string) => name.split('/').length;
 const txRank = (name: string) => {
@@ -185,12 +209,20 @@ function FolderTree({
   onNavigate,
   storageKey,
   groupOrphans = false,
+  all,
+  onMenu,
+  pointedAt,
 }: {
   folders: Folder[];
   route: Route;
   onNavigate: (route: Route) => void;
   storageKey: string;
   groupOrphans?: boolean;
+  /** Every folder, so a row that only folds still has its folder's menu. */
+  all: Folder[];
+  onMenu: (e: MouseEvent<HTMLElement>, folder: Folder) => void;
+  /** The folder whose menu is open. */
+  pointedAt?: number;
 }) {
   const key = `glacier.nav.${storageKey}`;
   const byName = new Map<string, Folder | null>();
@@ -230,6 +262,7 @@ function FolderTree({
       const kids = children.get(name)?.length ?? 0;
       const open = !closed.has(name);
       const id = f && folderRoute(f.id);
+      const real = f ?? all.find((x) => x.name === name);
       return (
         <div key={name} role="group">
           <NavItem
@@ -241,6 +274,8 @@ function FolderTree({
             active={route === id}
             onClick={() => (id ? onNavigate(id) : toggle(name))}
             onToggle={kids ? () => toggle(name) : undefined}
+            onMenu={real && ((e) => onMenu(e, real))}
+            pointedAt={!!real && real.id === pointedAt}
             inTree
             open={open}
           />
@@ -263,6 +298,8 @@ function NavItem({
   open,
   inTree = false,
   onClick,
+  onMenu,
+  pointedAt = false,
 }: {
   label: string;
   icon: string;
@@ -277,15 +314,25 @@ function NavItem({
   /** Keeps the chevron's place on the left, so icons line up without one. */
   inTree?: boolean;
   onClick: () => void;
+  onMenu?: (e: MouseEvent<HTMLElement>) => void;
+  /** Its menu is open. */
+  pointedAt?: boolean;
 }) {
   return (
     <button
-      className={`nav-item ${active ? 'is-active' : ''} ${inTree ? 'in-tree' : ''}`}
+      className={`nav-item ${active ? 'is-active' : ''} ${inTree ? 'in-tree' : ''} ${pointedAt ? 'is-pointed-at' : ''}`}
       style={depth ? { paddingLeft: 4 + depth * 16 } : undefined}
       aria-current={active ? 'page' : undefined}
       aria-expanded={onToggle ? open : undefined}
       data-tip={tip}
       onClick={onClick}
+      onContextMenu={
+        onMenu &&
+        ((e) => {
+          e.preventDefault();
+          onMenu(e);
+        })
+      }
       onPointerDown={drag && ((e) => dragToAgent(e, { folders: drag }))}
     >
       {onToggle ? (

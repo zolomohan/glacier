@@ -1157,22 +1157,38 @@ async fn rename_folder(app: &AppHandle, input: &Value) -> Result<Value> {
     let to = folder_path(input["new_name"].as_str().unwrap_or(""))?;
     let state = app.state::<AppState>();
     let session = state.session().await.map_err(|e| format!("{e:#}"))?;
-    let (from, to) = {
+    let renamed = rename_in(&state, &session, &from, &to).await?;
+    Ok(json!({ "done": true, "renamed": renamed.iter().map(|(old, new, _)| json!({ "from": old, "to": new })).collect::<Vec<_>>() }))
+}
+
+/// The renaming itself, in one account. Returns the (old name, new name,
+/// label id) of the folder and each subfolder.
+pub(crate) async fn rename_in(
+    state: &AppState,
+    session: &crate::commands::Session,
+    from: &str,
+    to: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let from = {
         let db = state.db.lock().unwrap();
-        let (_, from, _) = db
-            .folder_by_name(session.account_id, &from)
+        let (id, from, _) = db
+            .folder_by_name(session.account_id, from)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("There's no folder called {from}."))?;
-        if !from.eq_ignore_ascii_case(&to) && db.folder_by_name(session.account_id, &to).map_err(|e| e.to_string())?.is_some() {
+        if !from.eq_ignore_ascii_case(to) && db.folder_by_name(session.account_id, to).map_err(|e| e.to_string())?.is_some() {
             return Err(format!("{to} already exists. Merge the two instead."));
+        }
+        // One taken off the sidebar still has its name in the mailbox.
+        if db.folder_named(session.account_id, to).map_err(|e| e.to_string())?.is_some_and(|(other, _)| other != id) {
+            return Err(format!("You removed a folder called {to}, and your mailbox still has it. Pick another name."));
         }
         if to.to_lowercase().starts_with(&format!("{}/", from.to_lowercase())) {
             return Err("A folder can't go inside itself.".into());
         }
-        (from, to)
+        from
     };
     // Parents the new name needs, other than itself.
-    let parents = crate::filing::with_parents(&to);
+    let parents = crate::filing::with_parents(to);
     for parent in &parents[..parents.len() - 1] {
         crate::sync::ensure_folder(&session.mail, &state.db, session.account_id, parent)
             .await
@@ -1180,12 +1196,20 @@ async fn rename_folder(app: &AppHandle, input: &Value) -> Result<Value> {
     }
     let renamed = {
         let db = state.db.lock().unwrap();
-        db.rename_folder_tree(session.account_id, &from, &to).map_err(|e| e.to_string())?
+        db.rename_folder_tree(session.account_id, &from, to).map_err(|e| e.to_string())?
     };
-    for (_, new, label) in &renamed {
-        session.mail.rename_label(label, new).await.map_err(|e| format!("{e:#}"))?;
+    for (i, (_, new, label)) in renamed.iter().enumerate() {
+        if let Err(e) = session.mail.rename_label(label, new).await {
+            // Refused outright: the mailbox still has the old name, so this
+            // app goes back to it too.
+            if i == 0 {
+                let db = state.db.lock().unwrap();
+                db.rename_folder_tree(session.account_id, to, &from).map_err(|e| e.to_string())?;
+            }
+            return Err(format!("{e:#}"));
+        }
     }
-    Ok(json!({ "done": true, "renamed": renamed.iter().map(|(old, new, _)| json!({ "from": old, "to": new })).collect::<Vec<_>>() }))
+    Ok(renamed)
 }
 
 /// Moves every email in the given folders (and their subfolders) into one

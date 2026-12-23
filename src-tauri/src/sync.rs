@@ -896,6 +896,8 @@ impl SyncEngine {
                 continue;
             }
             match f.folder.as_deref().and_then(|p| crate::filing::clean_path(p, &existing)) {
+                // The user took this folder away; filing doesn't bring it back.
+                Some(path) if self.db.lock().unwrap().folder_removed(self.account_id, &path)? => unfiled.push(f.id.clone()),
                 Some(path) => by_folder.entry(path).or_default().push(f.id.clone()),
                 None => unfiled.push(f.id.clone()),
             }

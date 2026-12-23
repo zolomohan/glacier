@@ -977,6 +977,55 @@ impl Db {
         Ok(())
     }
 
+    /// The account a folder on the sidebar is in, and its name.
+    pub fn folder_home(&self, folder_id: i64) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT account_id, name FROM folders WHERE id = ?1 AND hidden = 0",
+                params![folder_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Whether the user took a folder of this name off the sidebar.
+    pub fn folder_removed(&self, account_id: i64, name: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM folders
+              WHERE account_id = ?1 AND hidden = 1 AND name = ?2 COLLATE NOCASE)",
+            params![account_id, name],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Takes a folder and its subfolders off the sidebar, and stops Claude
+    /// filling them: a rule left behind would go on moving mail out of sight.
+    pub fn remove_folder_tree(&self, account_id: i64, name: &str) -> Result<()> {
+        let under = format!("{name}/");
+        for f in self.list_folders(account_id)? {
+            if f.name == name || f.name.starts_with(&under) {
+                self.delete_smart_rule(account_id, f.id)?;
+                self.delete_folder(account_id, f.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ids of the unread mail a folder shows, its subfolders' included.
+    pub fn unread_in_folder(&self, account_id: i64, folder_id: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.gmail_message_id FROM messages m
+             WHERE m.account_id = ?1 AND m.is_unread = 1
+               AND m.label_ids NOT LIKE '%\"TRASH\"%'
+               AND m.label_ids NOT LIKE '%\"SPAM\"%'
+               AND {}",
+            self.in_folder(account_id, folder_id)?
+        ))?;
+        let rows = stmt.query_map(params![account_id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Where this sender's mail should be filed, or `None` for the inbox.
     pub fn sender_route(&self, account_id: i64, canonical: &str) -> Result<Option<Route>> {
         Ok(self
@@ -3185,6 +3234,30 @@ mod tests {
         let rules = db.smart_rules(account).unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].description, "Swiggy orders");
+    }
+
+    #[test]
+    fn a_removed_folder_takes_its_subfolders_and_rules_along() {
+        let (db, account) = db();
+        record(&db, account, "noreply@uber.com", "t1", 1000, Placement::Inbox);
+        record(&db, account, "friend@example.com", "t2", 1001, Placement::Inbox);
+        let receipts = db.upsert_folder(account, "Receipts", "Label_1").unwrap();
+        let uber = db.upsert_folder(account, "Receipts/Uber", "Label_2").unwrap();
+        db.upsert_folder(account, "Receipts 2024", "Label_3").unwrap();
+        db.set_smart_rule(account, uber, "Uber receipts").unwrap();
+        db.apply_labels(account, "msg-noreply@uber.com-1000", &["Label_2", "UNREAD"], &[]).unwrap();
+        db.apply_labels(account, "msg-friend@example.com-1001", &["UNREAD"], &[]).unwrap();
+
+        assert_eq!(db.folder_home(uber).unwrap(), Some((account, "Receipts/Uber".to_string())));
+        assert_eq!(db.unread_in_folder(account, receipts).unwrap(), vec!["msg-noreply@uber.com-1000".to_string()]);
+
+        db.remove_folder_tree(account, "Receipts").unwrap();
+        let left: Vec<String> = db.list_folders(account).unwrap().into_iter().map(|f| f.name).collect();
+        assert_eq!(left, vec!["Receipts 2024"]);
+        assert!(db.smart_rules(account).unwrap().is_empty());
+        assert!(db.folder_home(uber).unwrap().is_none());
+        assert!(db.folder_removed(account, "receipts/uber").unwrap());
+        assert!(!db.folder_removed(account, "Receipts 2024").unwrap());
     }
 
     #[test]

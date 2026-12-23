@@ -137,6 +137,12 @@ impl AppState {
         self.open_in(&mut open, id)
     }
 
+    /// One account by its row, whichever is on screen.
+    pub(crate) async fn session_in(&self, account_id: i64) -> Result<Arc<Session>> {
+        let mut open = self.open.lock().await;
+        self.open_in(&mut open, account_id)
+    }
+
     /// The account an email is in, and its id there. A bare id is in the
     /// account on screen; one from another account says which (`email_ref`).
     pub(crate) async fn session_of(&self, email: &str) -> Result<(Arc<Session>, String)> {

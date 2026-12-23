@@ -127,6 +127,13 @@ export interface SmartRule {
 export const JUNK_PREFIX = 'Junk/';
 /** One-time codes and verification emails; each goes to Junk after 3 days. */
 export const CODES_FOLDER = 'Codes';
+export const TRANSACTIONS = 'Transactions';
+/** Where Claude puts junk no rule of the user's covers. */
+const JUNK_SECTIONS = ['Promotions', 'Newsletters', 'Notifications', 'Social'];
+/** Folders pgeon makes and fills by name, so they can't be renamed or removed. */
+export const isBuiltIn = (name: string) =>
+  name === CODES_FOLDER || name === 'Junk' || name === TRANSACTIONS || name.startsWith(`${TRANSACTIONS}/`) ||
+  JUNK_SECTIONS.some((s) => name === JUNK_PREFIX + s);
 
 export interface AiInfo {
   source: 'ant' | 'keychain' | 'env' | null;
@@ -251,6 +258,14 @@ export const api = {
   openAttachment: (messageId: string, part: string) => invoke<string>('open_attachment', { messageId, part }),
   listFolders: (all: boolean) => invoke<Folder[]>('list_folders', { all }),
   deleteFolder: (folderId: number) => invoke<void>('delete_folder', { folderId }),
+
+  /** Each works in the account the folder is in. */
+  renameFolder: (folderId: number, name: string) => invoke<void>('folder_rename', { folderId, name }),
+  addSubfolder: (folderId: number, name: string) => invoke<void>('folder_add', { folderId, name }),
+  describeFolder: (folderId: number, description: string) => invoke<void>('folder_describe', { folderId, description }),
+  markFolderRead: (folderId: number) => invoke<number>('folder_mark_read', { folderId }),
+  /** Off the sidebar, subfolders too; the mailbox keeps them. */
+  removeFolder: (folderId: number) => invoke<void>('folder_remove', { folderId }),
 
   archiveMessage: (messageId: string) => invoke<void>('archive_message', { messageId }),
   trashMessage: (messageId: string) => invoke<void>('trash_message', { messageId }),

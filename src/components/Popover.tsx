@@ -1,5 +1,5 @@
 import {
-  useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject,
+  useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
@@ -96,7 +96,7 @@ function Panel({
   }, [anchor, side]);
 
   useEffect(() => {
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: globalThis.MouseEvent) => {
       const t = e.target as Node;
       if (!panel.current?.contains(t) && !anchor.current?.contains(t)) close.current();
     };
@@ -132,6 +132,28 @@ function Panel({
   );
 }
 
+/** Opened by a right click, where the pointer was. */
+export function MenuAt({
+  x, y, width, label, onClose, children,
+}: { x: number; y: number; width: number; label: string; onClose: () => void; children: ReactNode }) {
+  const point = useRef<HTMLSpanElement>(null);
+  return (
+    <>
+      {createPortal(<span ref={point} style={{ position: 'fixed', left: x, top: y }} />, document.body)}
+      <Popover open onClose={onClose} anchor={point} width={width} label={label}>
+        {children}
+      </Popover>
+    </>
+  );
+}
+
+/** Where a right click asks for its menu. From the keyboard there's no
+ *  pointer to open at, so it's under the row. */
+export function pointOf(e: MouseEvent<HTMLElement>): { x: number; y: number } {
+  const row = e.currentTarget.getBoundingClientRect();
+  return e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: row.left + 48, y: row.bottom };
+}
+
 export interface MenuEntry {
   id: string;
   label: string;
@@ -155,6 +177,7 @@ export interface MenuEntry {
 export function MenuList({
   entries,
   onDone,
+  onChoose,
   search,
   onSearch,
   empty = 'No results',
@@ -162,6 +185,8 @@ export function MenuList({
   entries: MenuEntry[];
   /** After a row is chosen. */
   onDone: () => void;
+  /** Takes choosing a row over, for a menu that goes on to a next step. */
+  onChoose?: (entry: MenuEntry) => void;
   /** The field's placeholder; leave out for a menu too short to search. */
   search?: string;
   /** Takes the search over; otherwise rows are matched by label. */
@@ -181,6 +206,7 @@ export function MenuList({
   }, [search]);
 
   const choose = (e: MenuEntry) => {
+    if (onChoose) return onChoose(e);
     onDone();
     e.run();
   };

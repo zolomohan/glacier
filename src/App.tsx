@@ -508,6 +508,11 @@ function Main({
       onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
       onOpenSettings={() => setSettings('claude')}
       onMakeFolder={makeFolder}
+      onAskFolder={(f) => {
+        addToSelection({ folders: [f.name] });
+        showAgent();
+      }}
+      onFoldersChanged={mailChanged}
     />
   );
 

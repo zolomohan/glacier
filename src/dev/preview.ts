@@ -339,6 +339,13 @@ type Args = Record<string, any>;
 const patch = (id: unknown, p: Partial<Mail>) => void Object.assign(find(id) ?? {}, p);
 const unread = (view: View, all: boolean) => mine(all).filter((m) => m.is_unread && inView(m, view)).length;
 
+/** A folder's name, and it with its subfolders in the same account. */
+const treeOf = (id: number) => {
+  const top = folders.find((f) => f.id === id);
+  const name = top?.name ?? '';
+  return { name, inside: folders.filter((f) => f.owner === top?.owner && (f.name === name || f.name.startsWith(`${name}/`))) };
+};
+
 const COMMANDS: Record<string, (a: Args) => unknown> = {
   'plugin:event|listen': ({ event, handler }) => {
     listeners.set(handler, { event, handler });
@@ -415,6 +422,32 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
     });
   },
   delete_folder: ({ folderId }) => void (folders = folders.filter((f) => f.id !== folderId)),
+  folder_rename: ({ folderId, name }) => {
+    const { name: from, inside } = treeOf(folderId);
+    const to = [...from.split('/').slice(0, -1), name].join('/');
+    if (folders.some((f) => f.name === to && f.owner === inside[0]?.owner)) throw new Error(`${to} already exists. To join the two, ask Claude to merge them.`);
+    folders = folders.map((f) => (inside.includes(f) ? { ...f, name: to + f.name.slice(from.length) } : f));
+  },
+  folder_add: ({ folderId, name }) => {
+    const parent = folders.find((f) => f.id === folderId);
+    if (parent) folders = [...folders, { id: 2000 + folders.length, name: `${parent.name}/${name}`, owner: parent.owner }];
+  },
+  folder_describe: ({ folderId, description }) => {
+    const f = folders.find((x) => x.id === folderId);
+    if (!f) return;
+    rules = [...rules.filter((r) => r.folderId !== folderId), { id: 100 + folderId, folderId, account: f.owner, name: f.name, gmailLabelId: `f${folderId}`, description, isJunk: f.name.startsWith('Junk/') }];
+  },
+  folder_mark_read: ({ folderId }) => {
+    const { inside } = treeOf(folderId);
+    const unread = MAIL.filter((m) => m.is_unread && inside.some((f) => f.id === m.folder));
+    for (const m of unread) m.is_unread = false;
+    return unread.length;
+  },
+  folder_remove: ({ folderId }) => {
+    const { inside } = treeOf(folderId);
+    folders = folders.filter((f) => !inside.includes(f));
+    rules = rules.filter((r) => folders.some((f) => f.id === r.folderId));
+  },
   archive_message: ({ messageId }) => patch(messageId, { place: 'archive' }),
   trash_message: ({ messageId }) => patch(messageId, { place: 'trash' }),
   set_read: ({ messageId, read }) => patch(messageId, { is_unread: !read }),

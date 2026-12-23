@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod db;
 pub mod filing;
+pub mod folders;
 pub mod gmail;
 pub mod icloud;
 mod keychain;
@@ -103,6 +104,11 @@ pub fn run() {
             chat::delete_smart_rule,
             chat::list_folder_emails,
             chat::chat_email,
+            folders::folder_rename,
+            folders::folder_add,
+            folders::folder_describe,
+            folders::folder_mark_read,
+            folders::folder_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
