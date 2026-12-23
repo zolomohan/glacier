@@ -84,6 +84,7 @@ try {
   // ---- the picture shown when the page is linked to
   const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.goto(pathToFileURL(path.join(dist, 'index.html')).href);
+  await page.addStyleTag({ content: '.hero-text p, .actions, .window, .theme { visibility: hidden }' });
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(dist, 'share.png') });
