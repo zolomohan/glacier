@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { CardArt } from './Mark';
 import { MenuList, Popover, type MenuEntry } from './Popover';
 import { CODES_FOLDER, JUNK_PREFIX, type AccountInfo, type Counts, type Folder, type Provider, type SmartRule } from '../lib/api';
+import { dragToAgent } from '../lib/dragEmail';
 
 /** Where the app is: a mail screen, search, or a folder by id. */
 export type Route = 'search' | 'important' | 'archive' | 'sent' | `folder:${number}`;
@@ -66,8 +67,8 @@ export function Sidebar({
   const underSmart = (f: Folder) => smartNames.some((n) => f.name === n || f.name.startsWith(`${n}/`));
   const smartOwn = own.filter(underSmart);
   const plain = own.filter((f) => !underSmart(f));
-  const item = (id: Route, label: string, icon: string, count?: number, tip?: string) => (
-    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} active={route === id} onClick={() => onNavigate(id)} />
+  const item = (id: Route, label: string, icon: string, count?: number, tip?: string, folder?: Folder) => (
+    <NavItem key={id} label={label} icon={icon} count={count} tip={tip} drag={folder && [folder.name]} active={route === id} onClick={() => onNavigate(id)} />
   );
   const filled = (f: Folder) => (smart.has(f.id) ? 'Claude keeps this filled' : undefined);
 
@@ -102,7 +103,7 @@ export function Sidebar({
       <div className="side-scroll">
         <nav className="nav" aria-label="Mail">
           {item('important', 'Important', 'inbox', counts?.important_unread)}
-          {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'One-time codes and verification emails. Each moves to Junk after 3 days')}
+          {codes && item(folderRoute(codes.id), 'Codes', 'key-round', codes.unread_count, 'One-time codes and verification emails. Each moves to Junk after 3 days', codes)}
           {item('archive', 'Archive', 'archive')}
           {item('sent', 'Sent', 'send')}
         </nav>
@@ -127,7 +128,7 @@ export function Sidebar({
 
         {junk.length > 0 && (
           <NavGroup label="Junk" storageKey="junk">
-            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, filled(f)))}
+            {junk.map((f) => item(folderRoute(f.id), f.name.slice(JUNK_PREFIX.length), 'ban', undefined, filled(f), f))}
           </NavGroup>
         )}
       </div>
@@ -197,6 +198,8 @@ function FolderTree({
       /* not kept */
     }
   };
+  /** The folders under a name that's only a heading, for dragging them all. */
+  const within = (name: string) => folders.map((f) => f.name).filter((n) => n.startsWith(`${name}/`));
   const render = (parent: string | null, depth: number): ReactNode =>
     (children.get(parent) ?? []).map((name) => {
       const f = byName.get(name);
@@ -211,6 +214,7 @@ function FolderTree({
             count={f?.unread_count}
             tip={f ? tip(f) : undefined}
             depth={depth}
+            drag={f ? [f.name] : within(name)}
             active={route === id}
             onClick={() => (id ? onNavigate(id) : toggle(name))}
             onToggle={kids ? () => toggle(name) : undefined}
@@ -230,6 +234,7 @@ function NavItem({
   tip,
   active = false,
   depth = 0,
+  drag,
   onToggle,
   open,
   onClick,
@@ -240,6 +245,8 @@ function NavItem({
   tip?: string;
   active?: boolean;
   depth?: number;
+  /** Full names of the folders it carries when dragged to the agent. */
+  drag?: string[];
   onToggle?: () => void;
   open?: boolean;
   onClick: () => void;
@@ -252,6 +259,7 @@ function NavItem({
       aria-expanded={onToggle ? open : undefined}
       data-tip={tip}
       onClick={onClick}
+      onPointerDown={drag && ((e) => dragToAgent(e, { folders: drag }))}
     >
       {onToggle ? (
         <span

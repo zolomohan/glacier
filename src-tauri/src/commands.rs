@@ -1487,6 +1487,61 @@ pub async fn set_starred(
     }
 }
 
+/// What the mail list does to a selection of messages.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BulkChange {
+    Archive,
+    Trash,
+    Read,
+    Unread,
+    Star,
+    Unstar,
+}
+
+/// One change to many messages, in as few requests as the provider allows.
+#[tauri::command]
+pub async fn change_messages(
+    state: tauri::State<'_, AppState>,
+    message_ids: Vec<String>,
+    change: BulkChange,
+) -> CmdResult<()> {
+    if message_ids.is_empty() {
+        return Ok(());
+    }
+    let session = match state.session().await {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let (add, remove): (&[&str], &[&str]) = match change {
+        BulkChange::Archive => (&[], &[label::INBOX]),
+        BulkChange::Read => (&[], &[label::UNREAD]),
+        BulkChange::Unread => (&[label::UNREAD], &[]),
+        BulkChange::Star => (&[label::STARRED], &[]),
+        BulkChange::Unstar => (&[], &[label::STARRED]),
+        BulkChange::Trash => {
+            if let Err(e) = session.mail.batch_trash(&message_ids, true, &[]).await {
+                return fail(e);
+            }
+            let db = state.db.lock().unwrap();
+            for id in &message_ids {
+                let _ = db.set_message_trashed(session.account_id, id, true);
+            }
+            return Ok(());
+        }
+    };
+    if let Err(e) = session.mail.batch_modify(&message_ids, add, remove).await {
+        return fail(e);
+    }
+    let db = state.db.lock().unwrap();
+    for id in &message_ids {
+        if let Err(e) = db.apply_labels(session.account_id, id, add, remove) {
+            tracing::warn!("could not mirror a label change locally: {e:#}");
+        }
+    }
+    Ok(())
+}
+
 async fn modify(
     state: tauri::State<'_, AppState>,
     message_id: &str,

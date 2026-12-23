@@ -73,6 +73,7 @@ pub fn run() {
             commands::mark_spam,
             commands::set_read,
             commands::set_starred,
+            commands::change_messages,
             commands::reply,
             commands::clean_spam,
             commands::get_gatekeeper_mode,

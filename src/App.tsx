@@ -17,7 +17,7 @@ import { Chat } from './screens/Chat';
 import { Mailbox, type MailView } from './screens/Mailbox';
 import { Settings, type Section } from './screens/Settings';
 import { api, errorText, isDesktop, PROVIDER_NAME, type AccountInfo, type AiInfo, type Counts, type EmailRow, type Folder, type Provider, type SmartRule, type SyncProgress } from './lib/api';
-import { addEmail, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
+import { addToSelection, ask, bringEmails, forgetAccountChats, newChat, openAccountChats, pickEmails, prefill } from './lib/chat';
 import { setEmailDrop } from './lib/dragEmail';
 import { useMediaQuery } from './lib/media';
 import { ease } from './lib/motion';
@@ -315,25 +315,25 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [account, settings, drawerOpen, toggleSidebar, over, agentShown]);
 
-  /** Hands the email to the chat that's open beside it, or to a new one
+  /** Hands emails to the chat that's open beside it, or to a new one
    *  when the agent was put away. */
-  const askAbout = (email: ReaderEmail) => {
-    const picked = [{ id: email.id, from: email.fromName || email.from, subject: email.subject ?? '' }];
+  const askAbout = (emails: ReaderEmail[]) => {
+    const picked = emails.map((e) => ({ id: e.id, from: e.fromName || e.from, subject: e.subject ?? '' }));
     if (agentShown) pickEmails(picked);
     else bringEmails(picked);
     showAgent();
   };
 
-  // An email dragged onto the agent joins the chat that's open.
+  // Emails and folders dragged onto the agent join the chat that's open.
   useEffect(() =>
-    setEmailDrop((email) => {
-      addEmail(email);
+    setEmailDrop((carried) => {
+      addToSelection(carried);
       showAgent();
     }),
   );
 
   const askAttachment = (email: ReaderEmail, filename: string) => {
-    askAbout(email);
+    askAbout([email]);
     prefill(`What's in ${filename}?`);
   };
 
@@ -352,10 +352,12 @@ function Main({ booted, onBooted }: { booted: boolean; onBooted: () => void }) {
     }
   };
 
-  const discard = (email: ReaderEmail) => {
-    bringEmails([{ id: email.id, from: email.fromName ? `${email.fromName} <${email.from}>` : email.from, subject: email.subject ?? '' }]);
+  const discard = (emails: ReaderEmail[]) => {
+    bringEmails(
+      emails.map((e) => ({ id: e.id, from: e.fromName ? `${e.fromName} <${e.from}>` : e.from, subject: e.subject ?? '' })),
+    );
     showAgent();
-    void ask(DISCARD);
+    void ask(emails.length > 1 ? DISCARD.replace('like this', 'like these') : DISCARD);
   };
 
   /** Puts another account on screen: its mail, its folders, its chats. */
