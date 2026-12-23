@@ -1,5 +1,5 @@
 import type {
-  AccountInfo, AiInfo, Category, ChatProgress, ChatReply, Counts, EmailRow, Folder, MessageBody, MessageSummary,
+  AccountInfo, AiInfo, BulkChange, Category, ChatProgress, ChatReply, Counts, EmailRow, Folder, MessageBody, MessageSummary,
   SavedChat, SmartRule, View,
 } from '../lib/api';
 
@@ -356,6 +356,17 @@ const COMMANDS: Record<string, (a: Args) => unknown> = {
   trash_message: ({ messageId }) => patch(messageId, { place: 'trash' }),
   set_read: ({ messageId, read }) => patch(messageId, { is_unread: !read }),
   set_starred: ({ messageId, starred }) => patch(messageId, { is_starred: starred }),
+  change_messages: ({ messageIds, change }) => {
+    const to: Record<BulkChange, Partial<Mail>> = {
+      archive: { place: 'archive' },
+      trash: { place: 'trash' },
+      read: { is_unread: false },
+      unread: { is_unread: true },
+      star: { is_starred: true },
+      unstar: { is_starred: false },
+    };
+    for (const id of messageIds) patch(id, to[change as BulkChange]);
+  },
   set_category: ({ messageId, category }) => {
     patch(messageId, { ai_category: category });
     return { sender: find(messageId)?.sender_email ?? '', times: 1 };

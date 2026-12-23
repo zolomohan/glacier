@@ -70,7 +70,7 @@ Use it for any question about what's in the mailbox. Combine filters freely.",
                     "from": { "type": "string", "description": "Part of the sender's name, address or domain." },
                     "text": { "type": "string", "description": "Words to find in the subject or preview." },
                     "since_days": { "type": "integer", "description": "Only mail received in the last N days." },
-                    "folder": { "type": "string", "description": "Only mail in this folder or Junk section, by its full name from list_folders (e.g. \"Flights\" or \"Junk/Marketing\"). Overrides box." },
+                    "folder": { "type": "string", "description": "Only mail in this folder (its subfolders included) or Junk section, by its full name from list_folders (e.g. \"Flights\" or \"Junk/Marketing\"). Overrides box." },
                     "limit": { "type": "integer", "description": "At most this many (default 20, max 50)." },
                     "offset": { "type": "integer", "description": "Skip this many, to page through a long result." }
                 },
@@ -299,15 +299,12 @@ pub fn find_emails(db: &Db, account_id: i64, input: &Value) -> Result<Value> {
     let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(account_id)];
     let place = match input["folder"].as_str().filter(|s| !s.trim().is_empty()) {
         Some(name) => {
-            let (folder_id, label_id) = db
+            let (folder_id, _) = db
                 .folder_named(account_id, name)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("There's no folder called {name}. list_folders shows them."))?;
-            args.push(Box::new(folder_id));
-            args.push(Box::new(format!("%\"{label_id}\"%")));
-            format!(
-                "(m.folder_id = ?2 OR m.label_ids LIKE ?3) AND m.label_ids NOT LIKE '%\"TRASH\"%'"
-            )
+            let inside = db.in_folder(account_id, folder_id).map_err(|e| e.to_string())?;
+            format!("{inside} AND m.label_ids NOT LIKE '%\"TRASH\"%'")
         }
         None => box_predicate(input["box"].as_str().unwrap_or("inbox"))?,
     };
@@ -1045,6 +1042,7 @@ Every new email is triaged by Claude one of two ways: important (stays in the in
 
 How to work:
 - A message may come with a block headed \"Emails the user picked:\": emails they selected in the app, one per line, id first. \"This\" and \"these\" mean those emails.
+- It may also come with a block headed \"Folders the user picked:\": folders they dragged in, one full name per line. The question is about the mail in them, so look there with find_emails's folder, and page through all of it when the answer needs every email.
 - Read attachments with open_attachment when the answer may be in them (a ticket's seat, an invoice's total, a contract's terms). read_email lists them.
 - Look things up before answering. Never guess what's in the mailbox. Read an email with read_email when its preview isn't enough.
 - Lead with what needs the user: who wrote, what they want, by when. Group and summarise; don't list every email unless asked. Never show an email's id as text.
@@ -1641,6 +1639,19 @@ mod tests {
         let v = find_emails(&db, account, &json!({ "about": "x", "text": "receipt" })).unwrap();
         assert_eq!(v["emails"][0]["from"], "receipts@store.example");
         assert!(find_emails(&db, account, &json!({ "about": "x", "box": "nowhere" })).is_err());
+    }
+
+    #[test]
+    fn a_folder_is_searched_with_its_subfolders() {
+        let (db, account) = seeded();
+        db.upsert_folder(account, "Receipts", "Label_2").unwrap();
+        let uber = db.upsert_folder(account, "Receipts/Uber", "Label_3").unwrap();
+        db.set_message_folder(account, "m2", Some(uber)).unwrap();
+        for folder in ["Receipts", "Receipts/Uber"] {
+            let v = find_emails(&db, account, &json!({ "about": "x", "folder": folder })).unwrap();
+            assert_eq!(v["total"], 1, "{folder}");
+            assert_eq!(v["emails"][0]["subject"], "Your receipt");
+        }
     }
 
     #[test]

@@ -23,10 +23,14 @@ import { api, errorText, isDesktop, type ChatProgress, type ChatSummary, type Em
 /** How an email picked in a mail list is handed to a question: this line,
  *  then one line per email, its id first. Never drawn as the question. */
 export const SELECTED = 'Emails the user picked:';
+/** The same for folders: one full name per line, as the tools know them. */
+export const FOLDERS = 'Folders the user picked:';
+const isPicked = (text?: string) => !!text && (text.startsWith(SELECTED) || text.startsWith(FOLDERS));
 
-/** Emails waiting in the composer for the question about them. */
+/** What a question is about: emails, and folders by full name. */
 export interface Selection {
   emails: { id: string; from: string; subject: string }[];
+  folders: string[];
 }
 
 const WRITE_TOOLS = new Set([
@@ -69,7 +73,7 @@ export type Part =
 
 export interface Turn {
   question: string;
-  selected: Selection['emails'];
+  selected: Selection;
   answer: Part[];
 }
 
@@ -386,7 +390,7 @@ export async function openChat(id: string) {
       returned =
         typeof last.content === 'string'
           ? last.content
-          : ((last.content as { type?: string; text?: string }[]).find((b) => b.type === 'text' && !b.text?.startsWith(SELECTED))?.text ?? null);
+          : ((last.content as { type?: string; text?: string }[]).find((b) => b.type === 'text' && !isPicked(b.text))?.text ?? null);
     }
     offerBack();
     remember(chat.id);
@@ -426,26 +430,52 @@ export async function deleteChat(id: string) {
 export function bringEmails(emails: Selection['emails']) {
   if (emails.length === 0) return;
   newChat();
-  set({ selection: { emails } });
+  set({ selection: { emails, folders: [] } });
 }
 
 /** Puts emails in the composer of the chat that's open, to ask about them there. */
 export function pickEmails(emails: Selection['emails']) {
-  if (emails.length > 0) set({ selection: { emails } });
+  if (emails.length > 0) set({ selection: { emails, folders: [] } });
 }
 
-/** Adds an email to any already waiting in the composer. */
-export function addEmail(email: Selection['emails'][number]) {
-  const have = state.selection?.emails ?? [];
-  if (!have.some((e) => e.id === email.id)) set({ selection: { emails: [...have, email] } });
+/** Adds emails and folders to what's already waiting in the composer. */
+export function addToSelection(more: Partial<Selection>) {
+  const { emails, folders } = state.selection ?? { emails: [], folders: [] };
+  set({
+    selection: {
+      emails: [...emails, ...(more.emails ?? []).filter((m) => !emails.some((e) => e.id === m.id))],
+      folders: [...new Set([...folders, ...(more.folders ?? [])])],
+    },
+  });
 }
 
-export function dropSelection() {
-  set({ selection: null });
+/** Takes the emails, or one folder, back out of the composer. */
+export function dropFromSelection(what: 'emails' | { folder: string }) {
+  if (!state.selection) return;
+  let { emails, folders } = state.selection;
+  if (what === 'emails') emails = [];
+  else folders = folders.filter((f) => f !== what.folder);
+  set({ selection: emails.length + folders.length > 0 ? { emails, folders } : null });
 }
 
-function selectionText(s: Selection): string {
-  return `${SELECTED}\n${s.emails.map((e) => `- ${e.id} · ${e.from} · ${e.subject}`).join('\n')}`;
+/** A folder's name, its parents first: Receipts › Uber. */
+export const folderLabel = (name: string) => name.split('/').join(' › ');
+
+/** One line for a selection of one kind. */
+export function selectionLabel({ emails, folders }: Selection): string {
+  if (emails.length === 1) return `${emails[0].from}: ${emails[0].subject || '(no subject)'}`;
+  if (emails.length > 1) return `${emails.length} emails`;
+  return folders.length === 1 ? folderLabel(folders[0]) : `${folders.length} folders`;
+}
+
+/** One block for the emails and one for the folders, whichever there are. */
+function selectionBlocks({ emails, folders }: Selection) {
+  const block = (head: string, lines: string[]) =>
+    lines.length > 0 ? [{ type: 'text', text: [head, ...lines.map((l) => `- ${l}`)].join('\n') }] : [];
+  return [
+    ...block(SELECTED, emails.map((e) => `${e.id} · ${e.from} · ${e.subject}`)),
+    ...block(FOLDERS, folders),
+  ];
 }
 
 export async function ask(question: string) {
@@ -453,7 +483,7 @@ export async function ask(question: string) {
   const q = question.trim() || (selection ? 'What should I do with this?' : '');
   if (!q || state.run || state.pending.length > 0) return;
   const before = state.messages;
-  const content = selection ? [{ type: 'text', text: q }, { type: 'text', text: selectionText(selection) }] : q;
+  const content = selection ? [{ type: 'text', text: q }, ...selectionBlocks(selection)] : q;
   if (!state.chatId) {
     set({ chatId: crypto.randomUUID(), title: q.replace(/\s+/g, ' ').slice(0, 80) });
   }
@@ -578,15 +608,18 @@ export function turns(messages: unknown[]): Turn[] {
           ? [m.content]
           : m.content.filter((b) => b.type === 'text').map((b) => String(b.text));
       if (texts.length === 0) continue;
-      const marked = texts.find((t) => t.startsWith(SELECTED));
-      const selected = marked
-        ? marked
-            .split('\n')
-            .slice(1)
-            .map((l) => l.replace(/^\s*-\s*/, '').split(' · '))
-            .map(([id, from, ...subject]) => ({ id, from: from ?? '', subject: subject.join(' · ') }))
-        : [];
-      const question = texts.filter((t) => !t.startsWith(SELECTED)).join('\n');
+      const lines = (head: string) =>
+        (texts.find((t) => t.startsWith(head)) ?? '')
+          .split('\n')
+          .slice(1)
+          .map((l) => l.replace(/^\s*-\s*/, ''));
+      const selected: Selection = {
+        emails: lines(SELECTED)
+          .map((l) => l.split(' · '))
+          .map(([id, from, ...subject]) => ({ id, from: from ?? '', subject: subject.join(' · ') })),
+        folders: lines(FOLDERS),
+      };
+      const question = texts.filter((t) => !isPicked(t)).join('\n');
       out.push({ question, selected, answer: [] });
       continue;
     }
